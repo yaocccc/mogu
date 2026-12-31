@@ -338,7 +338,7 @@ func (h *handle) finishDisplay(ev driver.Event) {
 				s.end()
 				if s.live.owner == liveObserved {
 					s.live.stopWorking()
-					h.showLive(false)
+					h.showLive(false, nil)
 				}
 				s.live.current().interrupted = ev.Outcome == driver.TurnInterrupted
 				h.stopLiveFrames(true)
@@ -388,7 +388,7 @@ func (h *handle) replayDisplay() {
 		// still pending. Only that send's saved end can reopen it.
 		_, early := h.routes.earlyEnd[s.turn]
 		if h.canDisplay() || s.ended() && early && len(h.routes.turns[s.turn]) > 0 {
-			h.showLive(false)
+			h.showLive(false, nil)
 		}
 		return
 	}

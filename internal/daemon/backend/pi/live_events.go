@@ -215,8 +215,16 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 func (l *liveRun) frame(parent string) *driver.LiveFrame {
 	// Publish fresh item headers; strings and the session's immutable payloads
 	// are shared across frames.
-	items := l.state.Items
-	items = items[max(0, len(items)-maxLiveRows):]
+	items, base := l.state.Items, l.messageBase
+	if cut := len(items) - maxLiveRows; cut > 0 {
+		cut, through := driver.LiveWindowCut(items, cut)
+		if cut == len(items) { // A single oversize message still needs a tail.
+			cut = len(items) - maxLiveRows
+			through = max(0, items[cut].MessageIndex-1)
+		}
+		base += through
+		items = items[cut:]
+	}
 	out := make([]view.Item, 0, len(items))
 	for _, item := range items {
 		if item.MessageIndex > 0 {
@@ -230,7 +238,7 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 		}
 		out = append(out, item)
 	}
-	return &driver.LiveFrame{Items: out, MessageCount: l.messageBase + l.state.MessageCount, Title: l.title, ParentToolID: parent}
+	return &driver.LiveFrame{Items: out, WindowStart: base + 1, MessageCount: l.messageBase + l.state.MessageCount, Title: l.title, ParentToolID: parent}
 }
 
 func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool) {

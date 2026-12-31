@@ -3,6 +3,8 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { appendFile, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, send, sendSettled, shot, pairPage, poll, RoutedWire, newLiveSession, waitForPalette } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
@@ -545,6 +547,61 @@ for (const touch of [false, true]) {
     assert.deepEqual(errors, [])
   })
 }
+
+test('phone: a tool-heavy live run keeps its first prompt reachable after reload', async t => {
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { hasTouch: true, isMobile: true })
+  t.after(() => context.close())
+  const transcript = page.getByTestId('transcript')
+  const prompt = transcript.locator('[data-role="user"]').filter({ hasText: '/controller-hold' })
+  await page.getByTestId('composer-input').fill('/controller-hold')
+  await page.getByTestId('send').tap()
+  await prompt.waitFor()
+  const root = process.env.MOGU_E2E
+  assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
+  const commands = (await readFile(join(root, 'wire.jsonl'), 'utf8')).split('\n').slice(0, -1)
+  const { pid } = commands.filter(line => line.includes('/controller-hold')).map(line => JSON.parse(line))
+    .findLast(row => row.command?.message === '/controller-hold')
+  assert.ok(Number.isInteger(pid))
+  // Roll the native live window without ending the run. A fresh subscription
+  // lands inside one folded tool group, several history pages from the prompt.
+  const messages = Array.from({ length: 8 }, (_, batch) => ({
+    role: 'assistant', stopReason: 'toolUse',
+    content: Array.from({ length: batch === 7 ? 1 : 73 }, (_, i) => ({
+      type: 'toolCall', name: 'read', id: 'live-' + (batch * 73 + i), arguments: {},
+    })),
+  }))
+  messages.push({ role: 'assistant', content: [{ type: 'text', text: 'A long reply.\n\n'.repeat(80) + 'Still streaming' }] })
+  await appendFile(join(root, 'control-' + pid + '.jsonl'), messages.map(message => JSON.stringify({ type: 'message_end', message }) + '\n').join(''))
+  const tail = transcript.getByText('Still streaming', { exact: true })
+  await tail.waitFor()
+  await page.reload()
+  await tail.waitFor()
+  await page.getByTestId('stop').waitFor()
+  const earlier = transcript.getByTestId('history-top')
+  await earlier.waitFor()
+  assert.equal(await prompt.count(), 0, 'expected a bounded initial page')
+  const firstBlock = transcript.locator('[data-history-block]').first()
+  const before = await firstBlock.getAttribute('data-item-index')
+  await earlier.getByRole('button', { name: 'Load earlier messages' }).tap({ timeout: 5000 })
+  await poll(async () => await firstBlock.getAttribute('data-item-index') !== before, 5000, 'manual page did not advance')
+  await afterLayout(page)
+  assert.equal(await page.getByTestId('latest').count(), 1, 'requesting a page should stop following the tail')
+  for (let i = 0; i < 4 && await earlier.count(); i++) {
+    const base = await firstBlock.getAttribute('data-item-index')
+    await transcript.evaluate(el => { el.scrollTop = 0 })
+    await poll(async () => !(await earlier.count()) ||
+      await firstBlock.getAttribute('data-item-index') !== base, 5000, 'missing preceding page')
+  }
+  await earlier.waitFor({ state: 'detached' })
+  assert.equal(await prompt.count(), 1)
+  assert.equal(await transcript.locator('[data-history-block]').first().locator('[data-role="user"]').count(), 1)
+  assert.equal(await transcript.locator('[data-testid="tool-group"][data-count="512"]').count(), 1)
+  assert.equal(await tail.count(), 1)
+  assert.ok(await page.getByTestId('stop').isVisible())
+  await page.getByTestId('stop').click()
+  await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  assert.deepEqual(errors, [])
+})
 
 test('a bounded resubscription follows layout growth but respects a reader moving during sync', async () => {
   let subscriptions = 0

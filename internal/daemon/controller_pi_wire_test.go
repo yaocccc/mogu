@@ -150,6 +150,47 @@ func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
 	})
 }
 
+func TestPiLiveHistoryAcrossWindow(t *testing.T) {
+	p := piScenarioFixture(t, "long history", 0)
+	p.hold()
+	// A single active run, with enough tool blocks to roll the live projection.
+	// The first item after rollover is a tool, not the beginning of the chat.
+	var lines []string
+	for batch := range 7 {
+		calls := make([]string, 73)
+		for i := range calls {
+			calls[i] = fmt.Sprintf(`{"type":"toolCall","name":"read","id":"call-%d","arguments":{}}`, batch*len(calls)+i)
+		}
+		lines = append(lines, `{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[`+strings.Join(calls, ",")+`]}}`)
+	}
+	p.emit(append(lines,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","name":"read","id":"call-511","arguments":{}}]}}`,
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"still working"}]}}`)...)
+	p.w.until(p.h, 5*time.Second, piScenarioText("still working"))
+
+	// A fresh paginated subscriber must be able to reach the start before idle.
+	s := callResult[proto.Snapshot](p.w, proto.MethodSessionSubscribe, proto.SessionRef{Session: p.h, LazyToolDetails: true})
+	require.That(t, s.Meta.Busy && s.Meta.MessageCount == 10, s.Meta.Busy, s.Meta.MessageCount)
+	items := s.Items
+	for before := s.ItemBase; before > 0; {
+		page := callResult[proto.SessionHistoryPage](p.w, proto.MethodSessionHistory, proto.SessionHistoryParams{
+			Session: p.h, Revision: s.Revision, Before: before, MaxBytes: 65536,
+		})
+		require.That(t, page.Revision == s.Revision && len(page.Items) > 0 && page.ItemBase+len(page.Items) == before)
+		items, before = append(page.Items, items...), page.ItemBase
+	}
+	require.That(t, len(items) > 0, "empty active transcript")
+	require.Thatf(t, len(items) == 514 && items[0].Role == "user" && items[0].Text == "/controller-hold",
+		"missing live prefix: %d rows, first %s at message %d", len(items), items[0].Role, items[0].MessageIndex)
+	for i := range 512 {
+		require.That(t, items[i+1].ToolID == fmt.Sprintf("call-%d", i), i, items[i+1].ToolID)
+	}
+	require.That(t, items[513].Text == "still working")
+	p.emit(`{"type":"agent_settled"}`)
+	p.awaitOp("run", "completed")
+	p.requirePiDelivery(t, []string{"/controller-hold"})
+}
+
 func TestPiDisplayTurnSettlement(t *testing.T) {
 	for _, tc := range []struct{ start, end string }{{"display", "display"}, {"display", ""}, {"", "display"}} {
 		t.Run(tc.start+"-"+tc.end, func(t *testing.T) {

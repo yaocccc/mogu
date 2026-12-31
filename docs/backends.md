@@ -56,6 +56,8 @@
 
 #### 历史、目录与对账
 
+实时投影按窗口滚动时，`driver.LiveFrame.WindowStart` 表示窗口起始消息序号（从 1 开始，0 表示不滚动）。`MessageIndex` 不从头编号。daemon 为已显示但尚未核实的前缀单独保留最多 8192 行、8 MiB 载荷，优先缩短旧工具输出，再按需移除旧行，优先保留用户输入。这个显示偏移不是原生游标，不能用作回执或分叉依据。
+
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
 | `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 复用已有活跃绑定读取实时模型目录，不启新进程；实现后活跃校验仅用 `LiveModels` 且失败不回退到冷态 `Driver.Models`，未实现时用冷态 `Driver.Models`。 |
@@ -210,6 +212,8 @@ When to set `driver.ExecutionPolicy` (the zero value enables no special handling
 <a id="history-titles-and-reconciliation"></a>
 
 #### History, catalogs, and reconciliation
+
+Set `driver.LiveFrame.WindowStart` to the first possible message ordinal in a rolling window (initially 1, or 0 for nonrolling sources). Do not restart `MessageIndex`. The previously displayed, unverified prefix has a separate budget of 8192 rows and 8 MiB of payload. The daemon shortens older tool output before evicting rows, preferring to keep user input. This display offset is not a native cursor or evidence for receipts or forks.
 
 | Interface | Methods | Location | Responsibility |
 | --- | --- | --- | --- |

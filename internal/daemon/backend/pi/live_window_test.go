@@ -25,13 +25,41 @@ func TestPiLiveWindowRows(t *testing.T) {
 	roll := translated(t, &r, message(513))
 	next := translated(t, &r, message(514))
 	require.That(t, full.Live != nil && roll.Live != nil && next.Live != nil, "missing row boundary frame")
-	require.That(t, full.Live.MessageCount == 512 && len(full.Live.Items) == 512 && full.Live.Items[511].MessageIndex == 512, full.Live.MessageCount)
+	require.That(t, full.Live.WindowStart == 1 && full.Live.MessageCount == 512 && len(full.Live.Items) == 512 && full.Live.Items[511].MessageIndex == 512, full.Live.MessageCount)
 	require.That(t, len(roll.Live.Items) == 1 && roll.Live.Items[0].ID != id && roll.TurnID == first.TurnID, id, roll.Live)
-	require.That(t, roll.Live.MessageCount == 513 && roll.Live.Items[0].MessageIndex == 513, roll.Live)
+	require.That(t, roll.Live.WindowStart == 513 && roll.Live.MessageCount == 513 && roll.Live.Items[0].MessageIndex == 513, roll.Live)
 	require.That(t, next.Live.MessageCount == 514 && len(next.Live.Items) == 2, next.Live)
 	a, b := next.Live.Items[0], next.Live.Items[1]
 	require.That(t, a.ID == roll.Live.Items[0].ID && a.MessageIndex == 513 && b.MessageIndex == 514 && b.ID != full.Live.Items[1].ID, a, b)
 	require.That(t, first.Live.MessageCount == 1 && first.Live.Items[0].ID == id && first.Live.Items[0].Text == "reply 1" && first.Live.Items[0].MessageIndex == 1, first.Live)
+}
+
+func TestPiLiveWindowCrossesLimitWithinFrame(t *testing.T) {
+	var r runEvents
+	translated(t, &r, `{"type":"agent_start"}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"first"}}`)
+	// More than one block can arrive at once. A frame can cross the row
+	// budget before admit rotates the private projection on the next event.
+	for i := range 2 {
+		translated(t, &r, fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"line %d"},{"type":"text","text":"more"}]}}`, i))
+	}
+	content := strings.Repeat(`{"type":"text","text":"item"},`, maxLiveRows-4)
+	e := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[`+content+`{"type":"text","text":"last"}]}}`)
+	require.That(t, e.Live.WindowStart == 3 && e.Live.MessageCount == 4 && len(e.Live.Items) == maxLiveRows-1, e.Live.WindowStart, e.Live.MessageCount, len(e.Live.Items))
+	require.That(t, e.Live.Items[0].Text == "line 1" && e.Live.Items[len(e.Live.Items)-1].Text == "last", "split a message across the row boundary")
+}
+
+func TestPiLiveWindowToolResultBeforeEarlierBlock(t *testing.T) {
+	var r runEvents
+	translated(t, &r, `{"type":"agent_start"}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"first"}}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"t"},{"type":"text","text":"next"}]}}`)
+	result := translated(t, &r, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"t","toolName":"read","content":"done"}}`)
+	// A result updates the call in place but owns its native ordinal.
+	require.That(t, len(result.Live.Items) == 3 && result.Live.Items[1].MessageIndex == 3 && result.Live.Items[2].MessageIndex == 2, result.Live.Items)
+	content := strings.Repeat(`{"type":"text","text":"block"},`, maxLiveRows-2)
+	e := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[`+content+`{"type":"text","text":"last"}]}}`)
+	require.That(t, e.Live.WindowStart == 4 && len(e.Live.Items) == maxLiveRows-1, "omitted an earlier result", e.Live.WindowStart, len(e.Live.Items))
 }
 
 func TestPiLiveWindowBoundProgress(t *testing.T) {

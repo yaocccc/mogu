@@ -36,9 +36,20 @@ func (h *handle) stopLiveFrames(publish bool) {
 			pending.frame = stoppedLiveFrame(pending.frame)
 		}
 	}
-	if old != r.live.frame {
-		h.replaceLiveTail(publish)
-	} else if publish && r.stream.live != nil && r.stream.live.owner == liveObserved {
+	changed := old != r.live.frame
+	if changed {
+		h.replaceLiveTail(false, nil)
+	}
+	if old != nil && old.WindowStart > 1 {
+		for i := r.stableN; i < len(h.state.Items); i++ {
+			if h.state.Items[i].Running {
+				h.cloneStreamItems()
+				h.state.Items[i].Running = false
+				changed = true
+			}
+		}
+	}
+	if publish && (changed || r.stream.live != nil && r.stream.live.owner == liveObserved) {
 		// No receipt settlement follows an unsolicited end to publish idle.
 		h.publish()
 	}

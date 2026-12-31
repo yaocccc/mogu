@@ -14,6 +14,10 @@ const (
 	liveTailParts = 64
 	liveTailRows  = 512
 	liveTailBytes = 8 << 20
+
+	// Only the transcript owns rolled blocks. Until native readback they
+	// share one extra payload budget, with a separate cap on small headers.
+	liveScrollRows = 8192
 )
 
 // parts indexes one actor-owned buffer. A delta rewrites the last range,
@@ -117,9 +121,23 @@ func (l *routeLive) claim(turn, id string) string {
 func (l *routeLive) setFrame(in *driver.LiveFrame, stable int, reports map[string]bool) {
 	p := l.current()
 	f := &driver.LiveFrame{MessageCount: max(0, p.base+in.MessageCount-stable)}
+	if in.WindowStart > 0 {
+		f.WindowStart = 1
+	}
 	if l.frame != nil {
+		f.WindowStart = max(f.WindowStart, min(l.frame.WindowStart, p.base-stable+1))
 		rows := l.frame.Items
 		n := len(rows) - p.rows
+		if in.WindowStart > 1 && p.base+in.WindowStart > stable+1 {
+			// The displayed prefix now includes earlier parts. Keep their
+			// handoff metadata, not a second copy in the mutable tail.
+			f.WindowStart = p.base + in.WindowStart - stable
+			for i := range l.parts[:len(l.parts)-1] {
+				part := &l.parts[i]
+				part.rows, part.bytes = 0, len(part.title)+len(part.turn)
+			}
+			n = 0
+		}
 		for _, v := range rows[n:] {
 			delete(l.ids, v.ID)
 		}
@@ -224,20 +242,34 @@ func (l *routeLive) limit(f *driver.LiveFrame) {
 		used += l.parts[i].bytes
 	}
 	for len(l.parts) > 1 && (len(l.parts) > liveTailParts || len(f.Items)-drop > liveTailRows || used > liveTailBytes) {
-		drop += l.parts[0].rows
+		end := drop + l.parts[0].rows
+		if f.WindowStart > 0 || len(f.Items)-drop > liveTailRows {
+			// A new fragment may fill the window before an older one
+			// hands off to history. Don't leave a hole at the join.
+			for _, v := range f.Items[drop:end] {
+				f.WindowStart = max(f.WindowStart, v.MessageIndex+1)
+			}
+		}
+		drop = end
 		used -= l.parts[0].bytes
 		l.parts[0] = livePart{}
 		l.parts = l.parts[1:]
 	}
 	p := l.current()
+	first := drop
 	for drop < len(f.Items) && (len(f.Items)-drop > liveTailRows || used > liveTailBytes) {
-		index := f.Items[drop].MessageIndex
-		for drop < len(f.Items) && f.Items[drop].MessageIndex == index {
-			used -= liveItemBytes(f.Items[drop])
-			p.rows--
-			drop++
+		used -= liveItemBytes(f.Items[drop])
+		drop++
+	}
+	if drop > first {
+		n, through := driver.LiveWindowCut(f.Items[first:], drop-first)
+		for _, v := range f.Items[drop : first+n] {
+			used -= liveItemBytes(v)
 		}
+		f.WindowStart = max(f.WindowStart, through+1)
+		p.rows -= n
 		p.bytes = used
+		drop = first + n
 	}
 	if p.bytes > liveTailBytes {
 		p.title, p.bytes = "", len(p.turn)

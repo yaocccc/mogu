@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -85,6 +86,183 @@ func TestRouteLiveTailStartGate(t *testing.T) {
 		tailStart(h, "again", view.Item{ID: "a", Role: "assistant", MessageIndex: 1, Text: "continued"})
 		require.That(t, len(h.snapshot.Items) == 4 && h.snapshot.Items[3].Text == "continued", h.snapshot.Items)
 	}
+}
+
+func TestRouteLiveRollingPrefix(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	first := tailPair(1)
+	first[1] = view.Item{ID: "tool", Role: "tool", ToolName: "read", ToolID: "id", MessageIndex: 2, Running: true, Arguments: []byte(`{"path":"file"}`)}
+	e := tailStart(h, "one", first...)
+	initial := h.snapshot
+	roll := func(base, count int, items ...view.Item) proto.Snapshot {
+		t.Helper()
+		e.Live = &driver.LiveFrame{WindowStart: base + 1, MessageCount: count, Items: items}
+		h.displayUpdate(h.routes.writer, e)
+		return h.snapshot
+	}
+
+	answer := view.Item{ID: "reply", Role: "assistant", MessageIndex: 3, Text: "continued"}
+	pending := roll(2, 3, answer)
+	require.That(t, len(pending.Items) == 3 && pending.Items[0].Text == "question1" && h.routes.stableN == 0, pending.Items)
+	result := view.Item{ID: "result", Role: "tool", ToolID: "id", MessageIndex: 4, Text: "body", HasResult: true}
+	s := roll(2, 4, answer, result)
+	require.That(t, len(s.Items) == 3 && s.Items[1].ID == "tool" && s.Items[1].HasResult && s.Items[1].Text == "body", "split tool", s.Items)
+	require.That(t, initial.Items[1].Running && !initial.Items[1].HasResult && pending.Items[1].Running, "snapshot mutated")
+	require.That(t, roll(2, 4, answer, result).Revision == s.Revision, "replayed tool changed transcript")
+
+	next := view.Item{ID: "next", Role: "user", MessageIndex: 5, Text: "again"}
+	s = roll(4, 5, next)
+	require.That(t, len(s.Items) == 4 && len(h.routes.live.frame.Items) == 1 && s.Meta.MessageCount == 5, s.Items)
+	h.applyRouteHistory(session.ProjectedSpan{
+		History: driver.History{Through: "u1"}, MessageCount: 1,
+		Items: []view.Item{{ID: "u1", Role: "user", Text: "question1", MessageIndex: 1}},
+	}, true)
+	s = h.snapshot
+	require.That(t, h.routes.stableN == 1 && len(s.Items) == 4 && s.Items[0].ID == "u1" && s.Items[1].Text == "body" && s.Items[2].Text == "continued", "lost unverified suffix", s.Items)
+	require.That(t, s.Meta.MessageCount == 5 && s.Items[3].MessageIndex == 5, s.Meta.MessageCount, s.Items)
+	tailEnd(h, "end", driver.TurnCompleted)
+	h.applyRouteHistory(session.ProjectedSpan{
+		History: driver.History{Through: "end"}, MessageCount: 4,
+		Items: []view.Item{
+			{ID: "native", Role: "tool", ToolID: "id", Text: "verified", MessageIndex: 1},
+			{ID: "reply2", Role: "assistant", Text: "checked", MessageIndex: 2},
+			{ID: "u5", Role: "user", Text: "again", MessageIndex: 4},
+		},
+	}, true)
+	s = h.snapshot
+	require.That(t, h.routes.stableN == 4 && len(s.Items) == 4 && s.Items[1].Text == "verified" && s.Items[2].Text == "checked" && s.Meta.MessageCount == 5, s.Items)
+}
+
+func TestRouteLiveRolloverResultAcrossTurns(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	e := tailStart(h, "one", view.Item{ID: "u", Role: "user", Text: "start", MessageIndex: 1},
+		view.Item{ID: "t", Role: "tool", ToolID: "call", MessageIndex: 2, Running: true})
+	e.Live = &driver.LiveFrame{WindowStart: 3, MessageCount: 3, Items: []view.Item{
+		{ID: "result", Role: "tool", ToolID: "call", MessageIndex: 3, Text: "output", HasResult: true},
+	}}
+	h.displayUpdate(h.routes.writer, e)
+	tailEnd(h, "", driver.TurnCompleted)
+	require.That(t, len(h.snapshot.Items) == 2 && h.snapshot.Items[1].Text == "output", h.snapshot.Items)
+	tailStart(h, "two", tailPair(2)...)
+	rows := h.snapshot.Items
+	require.That(t, len(rows) == 4 && rows[1].ID == "t" && rows[1].HasResult && rows[1].Text == "output" && rows[2].Text == "question2", "replayed tool result across turns", rows)
+}
+
+func TestRouteLiveRolloverInterleavedBytes(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	rows := []view.Item{
+		{ID: "u", Role: "user", Text: strings.Repeat("u", 1<<20), MessageIndex: 1},
+		{ID: "t", Role: "tool", ToolID: "read", Text: strings.Repeat("t", 4<<20), HasResult: true, MessageIndex: 3},
+		{ID: "a", Role: "assistant", Text: "before result", MessageIndex: 2},
+	}
+	e := tailStart(h, "one", rows...)
+	e.Live = &driver.LiveFrame{Items: append(rows, view.Item{ID: "b", Role: "assistant", Text: strings.Repeat("b", 9<<19), MessageIndex: 4}), MessageCount: 4}
+	h.displayUpdate(h.routes.writer, e)
+	items := h.snapshot.Items
+	require.That(t, len(items) == 4 && items[2].ID == "a" && items[3].ID == "b", "duplicated text beside an earlier tool", len(items))
+}
+
+func TestRouteLiveRolloverTwoToolResults(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	e := tailStart(h, "one", view.Item{ID: "u", Role: "user", Text: "prompt", MessageIndex: 1})
+	a := view.Item{ID: "a", Role: "tool", ToolID: "A", MessageIndex: 3, HasResult: true, Text: strings.Repeat("a", 4088<<10)}
+	b := view.Item{ID: "b", Role: "tool", ToolID: "B", MessageIndex: 2, Running: true}
+	text := view.Item{ID: "note", Role: "assistant", Text: "after both calls", MessageIndex: 2}
+	title := strings.Repeat("t", 64<<10)
+	e.Live = &driver.LiveFrame{WindowStart: 2, MessageCount: 3, Title: title, Items: []view.Item{a, b, text}}
+	h.displayUpdate(h.routes.writer, e)
+	previous := h.snapshot
+	b.MessageIndex, b.Running, b.HasResult, b.Text = 4, false, true, strings.Repeat("b", 4088<<10)
+	e.Live = &driver.LiveFrame{WindowStart: 2, MessageCount: 4, Title: title, Items: []view.Item{a, b, text}}
+	h.displayUpdate(h.routes.writer, e)
+	items := h.snapshot.Items
+	require.That(t, len(items) == 4 && items[3].ID == "note", "repeated interleaved reply", len(items))
+	require.That(t, items[1].HasResult && items[2].HasResult && items[2].Text == b.Text && previous.Items[2].Running, "lost tool result")
+}
+
+func TestRouteLiveRolloverBeforeHistoryHandoff(t *testing.T) {
+	// The next turn may fill the window before the prior readback finishes,
+	// or invalidate its selected-leaf probe before there is a cursor at all.
+	for _, tc := range []struct {
+		name, through string
+		previous, add int
+	}{
+		{"before-proof", "", 2, liveTailRows - 1},
+		{"before-readback", "native-one", 2, liveTailRows},
+		{"after-roll", "native-one", 3, liveTailRows},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := liveDisplayHandle(t)
+			tailAccept(h)
+			e := tailStart(h, "one", tailPair(1)...)
+			if tc.previous == 3 {
+				e.Live = &driver.LiveFrame{WindowStart: 3, MessageCount: 3, Items: []view.Item{{ID: "end", Role: "assistant", MessageIndex: 3, Text: "last block"}}}
+				h.displayUpdate(h.routes.writer, e)
+			}
+			tailEnd(h, tc.through, driver.TurnCompleted)
+			rows := make([]view.Item, tc.add)
+			for i := range rows {
+				rows[i] = view.Item{ID: fmt.Sprint(i), Role: "assistant", MessageIndex: i + 1}
+			}
+			e = tailStart(h, "two", rows...)
+			for range 2 {
+				s := h.snapshot
+				require.That(t, len(s.Items) == tc.previous+tc.add && s.Items[0].Text == "question1" && s.Items[1].Text == "reply1", "lost earlier turn", len(s.Items))
+				if tc.previous == 3 {
+					require.That(t, s.Items[2].Text == "last block", s.Items[2])
+				}
+				h.displayUpdate(h.routes.writer, e)
+			}
+		})
+	}
+}
+
+func TestRouteLiveRolloverBudget(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	e := tailStart(h, "one", view.Item{ID: "u", Role: "user", Text: "original", MessageIndex: 1})
+	for i := 2; i <= 20; i++ {
+		e.Live = &driver.LiveFrame{WindowStart: i, MessageCount: i, Items: []view.Item{{
+			ID: fmt.Sprint(i), ToolID: fmt.Sprint(i), Role: "tool", HasResult: true, Text: strings.Repeat("x", 1<<20), MessageIndex: i,
+		}}}
+		h.displayUpdate(h.routes.writer, e)
+	}
+	s := h.snapshot
+	var size int
+	for _, v := range s.Items {
+		size += liveItemBytes(v)
+	}
+	require.That(t, size <= 2*liveTailBytes, "unbounded provisional payload", size)
+	require.That(t, len(s.Items) == 20 && s.Items[0].Text == "original" && s.Items[19].MessageIndex == 20, "lost prompt or tool identities", len(s.Items))
+	require.That(t, strings.HasSuffix(s.Items[1].Text, "[output truncated]") && len(s.Items[19].Text) == 1<<20, "wrong output compacted")
+	for base := 20; base < liveScrollRows+liveTailRows; base += liveTailRows {
+		rows := make([]view.Item, liveTailRows)
+		for i := range rows {
+			rows[i] = view.Item{ID: fmt.Sprint(base + i + 1), Role: "assistant", MessageIndex: base + i + 1}
+		}
+		e.Live = &driver.LiveFrame{WindowStart: base + 1, MessageCount: base + len(rows), Items: rows}
+		h.displayUpdate(h.routes.writer, e)
+	}
+	items := h.snapshot.Items
+	require.That(t, len(items) == liveScrollRows+liveTailRows && items[0].Text == "original" && items[len(items)-1].MessageIndex == h.snapshot.Meta.MessageCount, len(items))
+	require.That(t, len(s.Items[19].Text) == 1<<20 && len(h.routes.live.frame.Items) == liveTailRows, "mutated prior snapshot or grew live frame")
+}
+
+func TestRouteLiveRollingStop(t *testing.T) {
+	h := liveDisplayHandle(t)
+	tailAccept(h)
+	e := tailStart(h, "tool", view.Item{ID: "u", Role: "user", MessageIndex: 1},
+		view.Item{ID: "t", Role: "tool", ToolID: "call", MessageIndex: 2, Running: true})
+	e.Live = &driver.LiveFrame{WindowStart: 3, MessageCount: 3, Items: []view.Item{{ID: "a", Role: "assistant", MessageIndex: 3}}}
+	h.displayUpdate(h.routes.writer, e)
+	before := h.snapshot
+	tailEnd(h, "", driver.TurnInterrupted)
+	h.publish()
+	require.That(t, len(h.snapshot.Items) == 3 && !h.snapshot.Items[1].Running && before.Items[1].Running, "old tool stayed active or previous snapshot changed")
 }
 
 func TestRouteLiveTailWindow(t *testing.T) {

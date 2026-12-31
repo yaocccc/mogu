@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"cmp"
+	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -157,7 +159,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 		return
 	}
 	if visible && h.ownsDisplay() {
-		h.showLive(true)
+		h.showLive(true, e.Live)
 	}
 }
 
@@ -174,28 +176,128 @@ func (h *handle) updatePanel(u *driver.PanelUpdate) {
 	}
 }
 
-func (h *handle) showLive(publish bool) {
+func (h *handle) showLive(publish bool, incoming *driver.LiveFrame) {
 	r := &h.routes
 	l := &r.stream.live.routeLive
 	l.shown = true
 	changed := r.live.frame != l.frame
 	r.live = *l
 	if changed {
-		h.replaceLiveTail(publish)
+		h.replaceLiveTail(publish, incoming)
 	} else if publish {
 		h.publish()
 	}
 }
 
+// A result can arrive in a later window than its call. Keep the original
+// card and ordinal, without changing past snapshots or the writer's frame.
+func (h *handle) rolledPrefix(f, incoming *driver.LiveFrame) (int, []session.Item) {
+	end := h.routes.stableN
+	if f.WindowStart <= 1 {
+		return end, f.Items
+	}
+	// The update that overflowed the actor's budget may itself have
+	// been evicted. Fold it from the bounded input, not just the suffix.
+	var tools map[string]*session.Item
+	for _, frame := range []*driver.LiveFrame{f, incoming} {
+		if frame == nil {
+			continue
+		}
+		// Retained fragments may still contain a folded result from an
+		// earlier turn. The latest input wins if it updates that card.
+		for i := range frame.Items {
+			if id := frame.Items[i].ToolID; id != "" {
+				maputil.Put(&tools, id, &frame.Items[i])
+			}
+		}
+	}
+	through := h.state.MessageCount + f.WindowStart - 1
+	folded := false
+	size := 0
+	for ; end < len(h.state.Items); end++ {
+		prev := &h.state.Items[end]
+		if prev.MessageIndex == 0 || prev.MessageIndex > through {
+			break
+		}
+		size += liveItemBytes(*prev)
+		update := tools[prev.ToolID]
+		if update == nil {
+			continue
+		}
+		next := *update
+		next.ID, next.ToolName = prev.ID, cmp.Or(next.ToolName, prev.ToolName)
+		merged := *prev
+		if session.ApplyToolUpdate(&merged, next) && (merged.Text != prev.Text || merged.Thinking != prev.Thinking || !sameNonText(&merged, prev)) {
+			size += liveItemBytes(merged) - liveItemBytes(*prev)
+			h.cloneStreamItems()
+			h.state.Items[end] = merged
+		}
+		tools[prev.ToolID] = nil
+		folded = true
+	}
+	if size > liveTailBytes || end-h.routes.stableN > liveScrollRows {
+		end = h.trimScrollback(end, size)
+	}
+	if !folded {
+		return end, f.Items
+	}
+	return end, slices.DeleteFunc(slices.Clone(f.Items), func(v session.Item) bool {
+		update, found := tools[v.ToolID]
+		return found && update == nil
+	})
+}
+
+// Prefer keeping the conversation and the tool cards over bulky results.
+// If even that cannot fit, discard the oldest non-user rows first. Native
+// history replaces this provisional projection at handoff.
+func (h *handle) trimScrollback(end, size int) int {
+	h.cloneStreamItems()
+	start := h.routes.stableN
+	items := h.state.Items[start:end]
+	for i := range items {
+		if size <= liveTailBytes {
+			break
+		}
+		v := &items[i]
+		if v.Role != "tool" || v.Running || liveItemBytes(*v) <= 4096 {
+			continue
+		}
+		size -= liveItemBytes(*v)
+		v.Text = previewPrefix(previewSource(v.Text), 1024) + "\n[output truncated]"
+		v.Details, v.Images, v.Display = nil, nil, nil
+		if len(v.Arguments) > 4096 {
+			v.Arguments = nil
+		}
+		size += liveItemBytes(*v)
+	}
+	for _, includeUsers := range []bool{false, true} {
+		over := len(items) - liveScrollRows
+		if size <= liveTailBytes && over <= 0 {
+			break
+		}
+		items = slices.DeleteFunc(items, func(v session.Item) bool {
+			if size <= liveTailBytes && over <= 0 || !includeUsers && v.Role == "user" {
+				return false
+			}
+			over--
+			size -= liveItemBytes(v)
+			return true
+		})
+	}
+	return start + len(items)
+}
+
 // Replace by block order, not ID. An updated tool may move, disappear or
 // precede later assistant blocks. Never renumber the driver's immutable frame.
-func (h *handle) replaceLiveTail(publish bool) {
+func (h *handle) replaceLiveTail(publish bool, incoming *driver.LiveFrame) {
 	n := h.routes.stableN
-	items := h.state.Items
 	var rows []session.Item
 	if f := h.routes.live.frame; f != nil {
-		rows = f.Items
+		// Earlier blocks stay in the paged transcript, not in the mutable
+		// frame. Only verified native history can advance stableN.
+		n, rows = h.rolledPrefix(f, incoming)
 	}
+	items := h.state.Items
 	i := n
 	for j, v := range rows {
 		if v.MessageIndex > 0 {
