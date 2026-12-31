@@ -188,7 +188,7 @@ GO_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("internal/daemon/route_fork.go",), ("e2e/worker.spec.mjs", "e2e/transcript.spec.mjs")),
     (("internal/daemon/route_history.go", "internal/daemon/history.go", "internal/daemon/projection.go", "internal/daemon/stream_display.go"), ("e2e/transcript.spec.mjs",)),
     (("internal/daemon/route_send.go", "internal/daemon/route_state.go", "internal/daemon/route_receipt.go", "internal/daemon/execution/controller.go"), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
-    (("internal/daemon/receipt_projection.go",), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs", "e2e/smoke.spec.mjs")),
+    (("internal/daemon/receipt_projection.go",), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs", "e2e/smoke.spec.mjs", "e2e/multi-backend.spec.mjs")),
     (("internal/daemon/route_commands.go", "internal/daemon/route_compact.go", "internal/daemon/files.go"), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("internal/daemon/projects.go", "internal/daemon/indexed_titles.go", "internal/daemon/route_catalog.go", "internal/daemon/route_rename.go"), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs")),
     (("internal/proto/", "internal/view/", "cmd/mogud/", "internal/daemon/server.go", "internal/daemon/handle.go"), ("e2e/smoke.spec.mjs", "e2e/journey.spec.mjs")),

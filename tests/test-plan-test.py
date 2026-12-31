@@ -119,11 +119,11 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertEqual(forced_off["go"]["mode"], "test")
 
-            # Consolidated receipt projection keeps the union of source E2E specs without changing sibling paths.
+            # Consolidated receipt projection keeps the source-path union plus lost-ACK observation without changing sibling paths.
             delivery_specs = ["e2e/agy-live.spec.mjs", "e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs"]
             smoke_spec = ["e2e/smoke.spec.mjs"]
             receipt_cases = (
-                ("internal/daemon/receipt_projection.go", delivery_specs + smoke_spec),
+                ("internal/daemon/receipt_projection.go", delivery_specs + ["e2e/multi-backend.spec.mjs"] + smoke_spec),
                 ("internal/daemon/route_receipt.go", delivery_specs),
                 ("internal/daemon/route_state.go", delivery_specs),
                 ("internal/daemon/route_wire.go", smoke_spec),
