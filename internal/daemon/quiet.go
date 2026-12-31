@@ -3,6 +3,7 @@ package daemon
 import (
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -107,6 +108,34 @@ func (h *handle) rememberQuiet(items []view.Item) {
 				ids = append(ids, key)
 			}
 		}
+	}
+	h.storeQuiet(ids)
+}
+
+func (l *routeLive) hasReportEcho() bool {
+	for _, part := range slices.Backward(l.parts) {
+		for _, op := range part.reports {
+			if op != "" {
+				return true
+			}
+		}
+		if !part.sameSend {
+			break
+		}
+	}
+	return false
+}
+
+func (h *handle) rememberStoppedReports(span session.ProjectedSpan) {
+	l := h.routes.stream.live
+	var ids []string
+	for i, v := range span.Items {
+		key, cursor := span.UserEchoes[v.ID], span.ItemEntries[i]
+		if v.Role != "user" || key == "" || cursor == "" || l.reportOperation(len(l.parts)-1, key) == "" {
+			continue
+		}
+		h.quiet.mark(v.ID)
+		ids = append(ids, quietUser(cursor))
 	}
 	h.storeQuiet(ids)
 }

@@ -25,6 +25,17 @@ func owner(r record) string {
 	return ""
 }
 
+// path is leaf-first and excludes the predecessor.
+func linearAppend(entries, path []entry, after string) bool {
+	for i, e := range path {
+		if entries[len(entries)-1-i].ID != e.ID {
+			return false
+		}
+	}
+	n := len(entries) - len(path)
+	return n == 0 && after == "" || n > 0 && entries[n-1].ID == after
+}
+
 // SpanOptions separates cheap handoff reads from rich display preparation.
 type SpanOptions struct {
 	Rich          bool
@@ -224,7 +235,11 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				result.Name = driver.DisplayTitle(next.Name, "").Name
 			}
 			result.Items, result.MessageCount = next.Items, next.MessageCount
-			result.UserEchoes = userEchoes(next.records)
+			// Without a writer-confirmed leaf, only an unbranched append to the
+			// verified prefix can identify echoes. A sibling can share a timestamp.
+			if span.Through != "" || linearAppend(entries, tree.path, span.After) {
+				result.UserEchoes = userEchoes(next.records)
+			}
 			ord := []string{""}
 			for _, r := range next.records {
 				if r.project().visible {

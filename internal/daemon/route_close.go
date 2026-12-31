@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -139,6 +140,9 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	}
 	prior, turnSeq := r.stopOperation, r.turnSeq
 	reports := maps.Clone(h.quiet.reports)
+	live, prefix, ref, seq := r.stream.live, r.forkPrefix, h.nativeRef, h.pendingHistorySeq
+	checkReports := live != nil && h.writerMatchesRef(ref) && r.stream.source == w.Source() &&
+		prefix.Through == r.tail && live.hasReportEcho()
 	check := h.stopGuard(w, f.ref)
 	r.stopping = true
 	h.publish()
@@ -163,7 +167,22 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		if e == nil && p.delegateParent == "" {
 			result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq, reports)
 		}
+		// Stop can return before HistoryStable. While dispatch is fenced, look
+		// up persisted echoes only; this read must never advance the live tail.
+		var stopped session.ProjectedSpan
+		if replyErr == nil && checkReports {
+			if i, ok := h.s.backends.Lookup(ref.Instance); ok && i.Driver != nil {
+				span := driver.Span{After: prefix.Through}
+				prep := session.TimelinePreparation().WithDeferLargeItems(maxHistoryBytes)
+				stopped, _ = readRouteSpan(ctx, i.Driver, ref.Key, span, prep)
+			}
+		}
 		if !h.post(func() {
+			if len(stopped.UserEchoes) != 0 && r.acceptsEvent(w, r.stream.source) && r.stream.live == live &&
+				h.nativeRef == ref && h.pendingHistorySeq == seq && r.forkPrefix == prefix && r.tail == prefix.Through &&
+				(prefix.Through == "" || stopped.AfterFingerprint == prefix.Fingerprint) {
+				h.rememberStoppedReports(stopped)
+			}
 			// A rejected retry cannot disprove an earlier unanswered Stop.
 			if e != nil && !errors.Is(e, driver.ErrDeliveryUnknown) && r.stopOperation != prior {
 				r.stopOperation = ""

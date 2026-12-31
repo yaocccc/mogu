@@ -3,6 +3,8 @@
 package daemon_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -56,6 +58,35 @@ func TestQuietReplay(t *testing.T) {
 			check("reopened", e.w.snapshot(coldEdge(t, e.edgeFixture, s.Meta.LogicalID).Session))
 		})
 	}
+}
+
+func TestQuietStopReplay(t *testing.T) {
+	t.Setenv("MOGU_TEST_STEER", "echo")
+	e := reportParent(t, true)
+	_, inputs := e.piCalls(t)
+	e.submit(e.parent, e.pi, "real-steer", inputs[1], "completed")
+	check := func(stage string, s proto.Snapshot) {
+		if users := journeyUsers(s); !slices.Equal(users, []string{"/fixture-hold", inputs[1]}) {
+			t.Errorf("%s users: %q", stage, users)
+		}
+	}
+	check("working", e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(journeyUsers(s)) >= 2
+	}))
+	// Stop can finish before the terminal history probe returns.
+	require.NoError(t, os.WriteFile(filepath.Join(e.root, "hold-entries"), nil, 0600))
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	s := e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy
+	})
+	check("stopped", s)
+	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1], inputs[1]}, 1, 2)
+	e.stop()
+	restartEdge(t, &e.edgeFixture)
+	reopened := e.w.snapshot(coldEdge(t, e.edgeFixture, s.Meta.LogicalID).Session)
+	check("reopened", reopened)
+	// e1 was the internal steer; the identical public steer owns e2.
+	require.That(t, slices.Equal(userIDs(reopened.Items), []string{"e0/0", "e2/0"}), userIDs(reopened.Items))
 }
 
 func TestQuietStopDraft(t *testing.T) {
