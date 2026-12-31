@@ -14,8 +14,6 @@ import (
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-var _ driver.DraftStore = (*Driver)(nil)
-
 // fenceDraft prevents later storage proofs after an unconfirmed writer
 // exit, including after the client handle has been reclaimed.
 func (d *Driver) fenceDraft(key driver.NativeKey) { d.suspect.Store(key, struct{}{}) }

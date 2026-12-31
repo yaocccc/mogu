@@ -155,7 +155,7 @@ func TestBindingCloseDispatchFence(t *testing.T) {
 	f := newCatalogActor(t, d)
 	h, r := f.h, &f.h.routes
 	h.file = "" // Fake logical owner, not a file-backed Pi session.
-	dir, err := h.s.catalogFor(t.Context(), h.state.Cwd, h.source, r.writer, h.source)
+	dir, err := h.s.catalogFor(t.Context(), catalogQuery{cwd: h.state.Cwd, only: h.source, live: r.writer})
 	require.NoError(t, err)
 	require.That(t, len(dir.rows) > 0, "missing fake model")
 	h.rememberModelDirectory(dir.rows)

@@ -20,50 +20,20 @@ type routeModels struct {
 }
 
 // done runs on the actor. If the actor is gone, only lost may run on the worker.
-func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {
-	h.fetchModelDirectoryCtx(h.s.ctx, only, nil, lost, done)
-}
-
-func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, doneProbe func(), lost func(), done func(proto.ModelsResult, error)) {
+func (h *handle) fetchModelDirectory(ctx context.Context, only string, lost func(), done func(proto.ModelsResult, error)) {
 	w, epoch := h.routes.writer, h.routes.epoch
-	cwd := h.state.Cwd
-	instance := h.ownerInstance()
 	current := h.state.Model
 	if m := h.routes.live.state.Model; w != nil && m != nil {
 		current = *m
 	}
-	var live driver.LiveCatalog
-	if w != nil {
-		instance = cmp.Or(h.routes.writerInstance, instance)
-		if w.CanLiveModels() {
-			live = w
-		}
+	q := catalogQuery{cwd: h.state.Cwd, only: only}
+	if w != nil && w.CanLiveModels() && cmp.Or(h.routes.writerInstance, h.ownerInstance()) == only {
+		q.live = w
+		q.current = driver.Model{Provider: current.Provider, ID: current.ID}
 	}
 	h.ops.Go(func() {
-		handedOff := false
-		defer func() {
-			if !handedOff && doneProbe != nil {
-				doneProbe()
-			}
-		}()
-		ctx := parent
-		if live != nil {
-			i, _ := h.s.backends.Lookup(instance)
-			if d, ok := i.Driver.(interface {
-				CatalogContext(context.Context, driver.Model) context.Context
-			}); ok {
-				ctx = d.CatalogContext(ctx, driver.Model{Provider: current.Provider, ID: current.ID})
-			}
-		}
-		var dir routeDirectory
-		var e error
-		if ctx.Err() != nil {
-			e = ctx.Err()
-		} else {
-			dir, e, handedOff = h.s.catalogForTracked(ctx, cwd, instance, live, only, false, doneProbe)
-		}
-		out := proto.ModelsResult{Current: current, Models: dir.display.Models, Scoped: dir.display.Scoped}
-		out.Routes = dir.rows
+		dir, e := h.s.catalogFor(ctx, q)
+		out := proto.ModelsResult{Current: current, Models: dir.display.Models, Scoped: dir.display.Scoped, Routes: dir.rows}
 		if !h.post(func() {
 			if h.routes.writer != w || h.routes.epoch != epoch {
 				done(out, logicalUnavailable("binding_changed"))
@@ -138,7 +108,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 		return
 	}
 	s.wg.Go(func() {
-		dir, e, _ := s.catalogForTracked(p.ctx, v.Cwd, "", nil, "", v.File == "", nil)
+		dir, e := s.catalogFor(p.ctx, catalogQuery{cwd: v.Cwd, draft: v.File == ""})
 		out.Routes = dir.rows
 		p.reply(f.ID, out, routeError(e))
 	})

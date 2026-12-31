@@ -368,7 +368,7 @@ func (h *handle) checkRouteModel(j *routeInput, w *execution.Session) {
 		h.routes.runModel = checked
 		h.checkBoundNext(j, w)
 	}
-	h.fetchModelDirectoryCtx(preflightCtx, j.route.BackendID, nil, nil, done)
+	h.fetchModelDirectory(preflightCtx, j.route.BackendID, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
 	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.op.Intent}

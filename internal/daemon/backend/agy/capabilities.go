@@ -9,6 +9,7 @@ var (
 	_ driver.Driver                  = (*Driver)(nil)
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
+	_ driver.DirectoryTrustProvider  = (*Driver)(nil)
 	_ driver.CachedTitleReader       = (*Driver)(nil)
 	_ driver.UsageProvider           = (*Driver)(nil)
 

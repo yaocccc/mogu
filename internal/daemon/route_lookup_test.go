@@ -57,7 +57,7 @@ func TestFindRouteAfterScannerRestart(t *testing.T) {
 		require.NoError(t, err)
 		s := &Server{backends: reg, scanner: catalog.NewScanner(reg, nil, nil)}
 		start := time.Now()
-		dir, err, _ := s.catalogForTracked(t.Context(), "", "", nil, "", true, nil)
+		dir, err := s.catalogFor(t.Context(), catalogQuery{draft: true})
 		require.NoError(t, err)
 		preview := time.Since(start)
 		require.That(t, preview == 4*time.Second && len(dir.rows) == 2 && dir.rows[0].BackendID == "remote" && dir.rows[1].BackendID == "owner", preview, dir.rows)

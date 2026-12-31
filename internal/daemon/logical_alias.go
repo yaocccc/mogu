@@ -26,7 +26,7 @@ type nativeFileStore interface {
 	RelativeFile(driver.NativeKey) string
 	MatchesFile(driver.NativeKey, os.FileInfo) bool
 	HistorySelection(driver.NativeKey) os.FileInfo
-	MutationFenced(driver.NativeKey) bool
+	driver.MutationFencer
 	CreatedLease(driver.NativeKey, string, string) (string, error)
 	PreviewFile(string) (proto.ModelsPreviewResult, error)
 	PreviewCWD(string) proto.ModelsPreviewResult
