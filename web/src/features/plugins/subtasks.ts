@@ -33,16 +33,22 @@ export function useSubtasks(enabled: Ref<boolean>) {
   watchEffect(() => {
     if (parent.value && list.next.value && !list.busy.value && !list.error.value) void list.more()
   })
+  // Page boundaries follow activity, so a new first page can temporarily
+  // omit earlier tasks. Keep the previous snapshot until the last page.
+  const indexed = computed<SessionSummary[]>((previous) =>
+    list.next.value && !list.error.value ? previous ?? [] : list.sessions.value)
   const tasks = computed(() => {
     const id = parent.value
     if (!id) return []
     const rows = new Map<string, SessionSummary>()
-    for (const row of list.sessions.value) {
+    for (const row of indexed.value) {
       if (row.logicalId && row.delegatedBy === id) rows.set(row.logicalId, row)
     }
     const live = new Map(daemon.live.filter(s => s.logicalId && s.delegatedBy === id).map(s => [s.logicalId!, s]))
     for (const [key, s] of live) if (!rows.has(key) && (!s.hidden || isLiveWork(s))) rows.set(key, s)
-    return [...rows].map(([logicalId, row]) => {
+    return [...rows].sort(([a, x], [b, y]) =>
+      (x.delegatedAt ?? 0) - (y.delegatedAt ?? 0) || (a < b ? -1 : a > b ? 1 : 0),
+    ).map(([logicalId, row]) => {
       const s = live.get(logicalId)
       const title = pickTitle(s, row)?.title || t('Untitled subtask', '未命名子任务')
       return { logicalId, delegatedBy: id, title, ...status(workStatus(s) ?? row.status, row.lastDispatch) }

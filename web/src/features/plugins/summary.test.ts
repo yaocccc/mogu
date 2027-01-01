@@ -113,6 +113,31 @@ describe('session Summary', () => {
     expect(pending(list)).toBeUndefined()
   })
 
+  it('keeps first delegation order across live updates, pagination and refresh', async () => {
+    const { socket, toggle, reply } = await setup(null)
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent' }) })
+    await flush()
+    await toggle()
+    const child = (logicalId: string, delegatedAt: number) =>
+      ({ logicalId, delegatedAt, delegatedBy: 'parent', title: logicalId })
+    const first = child('Z', 10), middle = child('A', 20), last = child('B', 20)
+    const rows = () => Array.from(panel()!.querySelectorAll('[data-testid="subtask"]'), el => el.textContent)
+    await reply(Methods.SessionsList, { sessions: [last], next: 'older' })
+    await reply(Methods.SessionsList, { sessions: [first] })
+    socket.event(Events.SessionsLive, { sessions: [{ ...middle, session: 'ha', status: 'working' }] })
+    await flush()
+    expect(rows()).toEqual(['ZPending', 'ARunning', 'BPending'])
+
+    socket.event(Events.SessionsChanged, {})
+    await flush()
+    await reply(Methods.SessionsList, { sessions: [{ ...first, lastUserAt: 30 }], next: 'updated' })
+    expect(rows()).toEqual(['ZPending', 'ARunning', 'BPending'])
+    await reply(Methods.SessionsList, { sessions: [last, { ...middle, lastDispatch: 'completed' }] })
+    socket.event(Events.SessionsLive, { sessions: [] })
+    await flush()
+    expect(rows()).toEqual(['ZPending', 'ACompleted', 'BPending'])
+  })
+
   it('combines plugins with direct paginated children, using live status but not idle as success', async () => {
     const { socket, toggle, pending, reply, count } = await setup()
     const child = (logicalId: string, title: string, lastDispatch?: string) =>
@@ -199,18 +224,18 @@ describe('session Summary', () => {
     await toggle()
     expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200 })
     await reply(Methods.SessionsList, { sessions: [
-      child('done', 'Visible done', { lastDispatch: 'completed' }),
-      child('pending', 'Pending archived'),
+      child('done', 'Visible done', { delegatedAt: 1, lastDispatch: 'completed' }),
+      child('pending', 'Pending archived', { delegatedAt: 2 }),
     ] })
     const rows = () => Array.from(panel()!.querySelectorAll('[data-testid="subtask"]'), el => el.textContent)
     socket.event(Events.SessionsLive, { sessions: [
       child('pending', 'Pending archived', { session: 'hp', hidden: true, phase: 'live', status: 'idle' }),
       child('arch-idle', 'Idle archived', { session: 'hi', hidden: true, phase: 'live', status: 'idle' }),
       child('arch-err', 'Failed archived', { session: 'he', hidden: true, phase: 'failed', status: 'error' }),
-      child('arch-start', 'Starting archived', { session: 'hs', hidden: true, phase: 'starting', status: 'idle' }),
-      child('arch-work', 'Working archived', { session: 'hw', hidden: true, phase: 'live', status: 'working' }),
-      child('arch-wait', 'Waiting archived', { session: 'hq', hidden: true, phase: 'live', status: 'waiting' }),
-      child('live-idle', 'Unarchived idle', { session: 'hu', hidden: false, phase: 'live', status: 'idle' }),
+      child('arch-start', 'Starting archived', { delegatedAt: 3, session: 'hs', hidden: true, phase: 'starting', status: 'idle' }),
+      child('arch-work', 'Working archived', { delegatedAt: 4, session: 'hw', hidden: true, phase: 'live', status: 'working' }),
+      child('arch-wait', 'Waiting archived', { delegatedAt: 5, session: 'hq', hidden: true, phase: 'live', status: 'waiting' }),
+      child('live-idle', 'Unarchived idle', { delegatedAt: 6, session: 'hu', hidden: false, phase: 'live', status: 'idle' }),
     ] })
     await flush()
     expect(rows()).toEqual([

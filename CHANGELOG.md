@@ -9,6 +9,7 @@
   - **协议：** 移除 `daemon.info.pluginSidebar`、`plugins.sidebarChanged`、`DisplayAction.icon`、`DisplayRow.actions` 和卡片顶层的 `PluginCard.spans`。摘要注册改用 `daemon.info.pluginSummaries` 和 `plugins.changed.summaries`；内置额度底栏改用 `daemon.info.quotaFooter` 和 `usage.footerChanged`。
 - 父会话可按 `operationId` 查单次派发或追加的回执，也可按 `logicalId` 筛选子会话，用 `compact:true` 跳过历史和模型查询。自动回报正文上限从 2048 提至 8192 字节，列表摘要仍限 2048 字节，两者均标明截断。
 - 修复父会话可能向用户正在进行的轮次追加指令的问题。回执用 `action` 区分主派发和追加，追加的 ID 不能用于中断或归档。
+- 终端的 `/summary` 和 Web 的「摘要」面板按首次派发时间从早到晚列出子任务，刷新或状态变化时不再换位。
 - 父会话可用 `archive_subagent` 归档已结束的直属子会话。Web 和终端的子任务列表默认隐藏空闲的归档项，仍显示进行中、待应答或投递未决的任务。归档不删除历史或工作树，恢复后可再次派发。
 - 创建独立工作树前先检查子会话配置和后端可用性。若创建后派发失败或投递尚未确认，会提示工作树和分支已保留。
 - Web 设置移除「侧栏」分区和排序偏好。状态分组固定先显示「进行中」，再显示「空闲」，仍可分别折叠。
@@ -23,6 +24,7 @@
   - **Protocol:** Removed `daemon.info.pluginSidebar`, `plugins.sidebarChanged`, `DisplayAction.icon`, `DisplayRow.actions`, and the top-level `PluginCard.spans`. Summary registrations now use `daemon.info.pluginSummaries` and `plugins.changed.summaries`. The built-in quota footer now uses `daemon.info.quotaFooter` and `usage.footerChanged`.
 - Parents can look up a dispatch or steer receipt by `operationId`, filter children by `logicalId` and skip history and model lookups with `compact:true`. Automatic report bodies now allow 8192 bytes instead of 2048. List summaries retain the 2048-byte cap. Both indicate truncation.
 - Parents can no longer steer an active user turn. Receipts now distinguish dispatches from steers via `action`. Steer IDs cannot interrupt or archive a child.
+- The terminal’s `/summary` and the Web **Summary** panel keep subtasks in first-dispatch order across refreshes and status changes.
 - Parents can use `archive_subagent` to archive a settled direct child. Web and terminal subtask lists hide idle archives by default but still show running tasks, pending requests and unresolved deliveries. Archiving keeps history and worktrees. Restore a child to reuse it.
 - Mogu checks the subagent configuration and backend availability before creating a separate worktree. If dispatch fails or delivery is unconfirmed, a notice explains that the worktree and branch remain.
 - Removed the Sidebar section and ordering preferences from Web settings. In status mode, In progress always appears before Idle. Both groups still fold independently.

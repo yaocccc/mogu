@@ -435,6 +435,7 @@ type SessionInfo struct {
 	LogicalID       string `json:"logicalId,omitempty"`
 	ParentLogicalID string `json:"parentLogicalId,omitempty"`
 	DelegatedBy     string `json:"delegatedBy,omitempty"` // logical ID of the delegating session, not fork ancestry
+	DelegatedAt     int64  `json:"delegatedAt,omitempty"` // initial delegation (Unix ms), not later messages
 	Source          string `json:"source,omitempty"`
 	// BackendID identifies the owning backend instance for a running session
 	// before native history publication populates Source.
@@ -833,6 +834,7 @@ type SessionSummary struct {
 	LogicalID       string `json:"logicalId,omitempty"`
 	ParentLogicalID string `json:"parentLogicalId,omitempty"`
 	DelegatedBy     string `json:"delegatedBy,omitempty"`
+	DelegatedAt     int64  `json:"delegatedAt,omitempty"` // same as SessionInfo.DelegatedAt
 	Source          string `json:"source,omitempty"`
 	Availability    string `json:"availability,omitempty"`
 	// Terminal outcome of the last delegated task, not inferred from writer status.

@@ -125,7 +125,8 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 			resultErr = errors.Join(logicalUnavailable("creation_unconfirmed"), resultErr)
 		}
 	}()
-	h.logicalID, h.projectCWD, h.delegatedBy = d.ID, d.ProjectCWD, d.DelegatedBy
+	h.logicalID, h.projectCWD = d.ID, d.ProjectCWD
+	h.delegatedBy, h.delegatedAt = d.DelegatedBy, d.DelegatedAt()
 	epoch := h.routes.reserveCreation(i.ID)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()

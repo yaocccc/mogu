@@ -304,6 +304,7 @@ export interface SessionInfo {
   logicalId?: string
   parentLogicalId?: string
   delegatedBy?: string
+  delegatedAt?: number
   source?: string
   backendId?: string
   availability?: string
@@ -609,6 +610,7 @@ export interface SessionSummary {
   logicalId?: string
   parentLogicalId?: string
   delegatedBy?: string
+  delegatedAt?: number
   source?: string
   availability?: string
   lastDispatch?: string

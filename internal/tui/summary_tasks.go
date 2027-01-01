@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
@@ -91,24 +92,35 @@ func (m *Model) taskSection(s *summaryState) view.DisplayBlock {
 			live[r.LogicalID] = r
 		}
 	}
-	add := func(id, indexName, title, result string) {
+	type task struct {
+		id, title, label string
+		delegatedAt      int64
+	}
+	tasks := make([]task, 0, len(s.tasks))
+	add := func(id, indexName, title, result string, delegatedAt int64) {
 		r := live[id]
 		if r.IndexName != "" || indexName == "" {
 			title = cmp.Or(liveTitle(r), title)
 		}
 		title = cmp.Or(title, m.tr("Untitled task", "未命名任务"))
-		section.Blocks = append(section.Blocks, view.DisplayBlock{
-			Kind: "section", Key: id, Text: line(title), Label: m.taskStatus(r, result),
-		})
+		tasks = append(tasks, task{id, title, m.taskStatus(r, result), delegatedAt})
 		delete(live, id)
 	}
 	for _, row := range s.tasks {
-		add(row.LogicalID, row.IndexName, summaryText(row), row.LastDispatch)
+		add(row.LogicalID, row.IndexName, summaryText(row), row.LastDispatch, row.DelegatedAt)
 	}
-	for _, r := range m.running {
-		if info, ok := live[r.LogicalID]; ok && (!info.Hidden || runningStatus(info) != "") {
-			add(r.LogicalID, "", "", "")
+	for _, r := range live {
+		if !r.Hidden || runningStatus(r) != "" {
+			add(r.LogicalID, "", "", "", r.DelegatedAt)
 		}
+	}
+	slices.SortFunc(tasks, func(a, b task) int {
+		return cmp.Or(cmp.Compare(a.delegatedAt, b.delegatedAt), cmp.Compare(a.id, b.id))
+	})
+	for _, t := range tasks {
+		section.Blocks = append(section.Blocks, view.DisplayBlock{
+			Kind: "section", Key: t.id, Text: line(t.title), Label: t.label,
+		})
 	}
 	return section
 }

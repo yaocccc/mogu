@@ -120,7 +120,7 @@ Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存�
 
 父会话的 MCP 工具说明会提示它复用已有子会话、划分写入范围，并在归档前核验结果，无需安装全局 Skill。需要独立审查时，可以明确要求：「另开一个只读子会话，检查实现和测试是否符合需求。」
 
-- `/summary` →「子任务」看进度。`Alt+↑`/`Alt+↓` 选择，`Alt+Enter` 进入，`Alt+↑` 返回父会话。
+- `/summary` →「子任务」看进度。列表按首次派发时间从早到晚排列，状态变化和后续消息不会改变顺序。`Alt+↑`/`Alt+↓` 选择，`Alt+Enter` 进入，`Alt+↑` 返回父会话。
 - 侧栏的父会话提示待答时按 `→`，Web 点「应答子任务」。归档后也可从「子任务待应答」进入。
 - 完成或失败会自动汇报。迟到的报告不会唤醒已停止的父会话。服务崩溃后不保证补发，请核对结果，别把空闲当成功。[派发与中断规则](architecture.md#子会话归属)
 - 不再需要跟进时，父会话可用 `archive_subagent` 归档已结束的直属子会话。「子任务」默认隐藏已归档项，但仍显示运行中、待应答或投递未决的任务。需要再次派发时，请先在[已归档](#归档和删除)中恢复。
@@ -290,7 +290,7 @@ Like the terminal, the Web header counts both staged and unstaged text changes. 
 
 The parent's MCP tool descriptions guide it to reuse children, assign non-overlapping files and verify results before archiving. No global skill is needed. For an independent review, try: “Start a fresh read-only subagent to check the implementation and tests against the requirements.”
 
-- Check subtasks in `/summary`. Select with `Alt+↑`/`Alt+↓`, open with `Alt+Enter`, and return to the parent with `Alt+↑`.
+- `/summary` lists subtasks in the order they were first delegated, earliest first. Status changes and follow-up messages don't reorder them. Select with `Alt+↑`/`Alt+↓`, open with `Alt+Enter`, and return to the parent with `Alt+↑`.
 - When the parent row shows a pending request, press `→` or use the subtask reply control on the Web. Archived tasks can still appear under pending requests.
 - Children report completion or failure automatically. Late reports don't wake a stopped parent. After a service crash, notifications may be lost. Check the result; idle doesn't mean success. [Dispatch and interruption](architecture.md#subagent-ownership)
 - When no follow-up is needed, the parent can use `archive_subagent` to archive a settled direct child. The subtask list hides archived entries by default but keeps running tasks, pending requests and unresolved deliveries visible. [Restore the child](#archiving-and-deletion) before asking the parent to reuse it.
