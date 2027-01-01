@@ -20,7 +20,7 @@ make test PKG=./internal/daemon RUN=TestStatusOf RACE=1
 | --- | --- | --- |
 | RPC 分发与动作门禁 | [server.go](server.go)（`dispatchSession`）、[actions.go](actions.go)（`sessionActions`） | `TestAuthAndDispatch`、`TestPiDraftOwnerActionsWire` |
 | 发送准入与写者边界 | [route_send.go](route_send.go)（`submitInput`、`writeBound`）、[binding.go](binding.go)（`sessionBinding`） | `TestDirectAdmissionFences`、`TestBinding` |
-| 回执投影与待处理集合 | [receipt_projection.go](receipt_projection.go)（`statusOf`、`updatePendingOperations`、`unresolved`、`hasUnknown`） | `TestStatusOf`、`TestPendingOperations` |
+| 回执投影与待处理集合 | [receipt_projection.go](receipt_projection.go)（`statusOf`、`updatePendingOperations`、`unresolved`、`hasUnknown`） | `TestStatusOf`、`TestPendingOperations`、`TestDeliveryPendingQueries` |
 | 账本重试 | [route_settle.go](route_settle.go)（`writeTerminal`、`retryTerminal`） | `TestControllerPiNextReceiptDebtR5` |
 | 崩溃恢复与人工确认 | [route_recovery.go](route_recovery.go)（`recoverCreates`、`acknowledge`） | `TestMultiBackendRouteRecoveryWire`、`TestMultiBackendAcknowledgementKeepsWriterWire` |
 | 窗口历史与快照投影 | [projection.go](projection.go)（`advanceSnapshot`）、[history.go](history.go)（`transcriptWindow`） | `TestWireTranscriptWindow` |
@@ -29,6 +29,7 @@ make test PKG=./internal/daemon RUN=TestStatusOf RACE=1
 ## 局部陷阱
 
 - **共享快照 COW**：`h.routes.pending`、`h.snapshot.Items`、`h.git` 与已发布快照共享引用，变更须替换新切片或新值（如 `updatePendingOperations` / `slices.Clone`），不得原地写。
-- **旧回调与锁顺序**：涉及写者的异步回调回 `h.post` 后须经 `matchesWriter` / `acceptsEvent` 过滤旧写者与旧 `epoch` 结果；勿持 `s.mu` 调 `h.post`。
+- **写者回调与锁顺序**：勿持 `s.mu` 调 `h.post`。普通写者回调回到 actor 后，须用 `matchesWriter` 校验当前写者与 `epoch`；事件走 `acceptsEvent`。
+- **写者退出后的迟到 ACK**：[finishBound](route_receipt.go) 仅在 `acceptedDebt.mode == awaitLateReceipt` 且 `operationId`、原写者及其来源 `epoch` 均与记录匹配时，才可用带 `TurnID` 的 `Accepted` 为原操作补充投递证据。不得恢复旧轮次、改动新写者状态或重复回复（见 [TestCodexReceiptAfterWriterExit](route_receipt_late_test.go)）。
 - **序号非合法状态转换**：`operationSequence` 的 `Seq` 仅按同一 `operationId` 的状态优先级过滤迟到回执，不校验合法状态迁移；`submit` 迁移由 `catalog.Store.AdvanceOperation` 校验。
 - **回执重试与未发布草稿**：回执持久化失败只重试账本，不重发输入；`h.creation != nil` 私有草稿不入 `byLogical`（仍在 `handles` 中，并借 `recoveryHandle` / `files` 参与恢复与冲突保护）。
