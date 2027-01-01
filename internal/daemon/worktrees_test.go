@@ -1,57 +1,89 @@
 package daemon
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/worktree"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-func TestWorktreesLimit(t *testing.T) {
-	root := t.TempDir()
-	var records strings.Builder
-	add := func(path string) {
-		require.NoError(t, os.MkdirAll(filepath.Join(path, ".git"), 0o700))
-		fmt.Fprintf(&records, "worktree %s\x00HEAD %040d\x00branch refs/heads/main\x00\x00", path, 0)
-	}
-	for i := range 256 {
-		add(filepath.Join(root, fmt.Sprint(i)))
-	}
-	project := filepath.Join(root, "project")
-	add(project)
-	p, err := parseWorktrees(project, records.String())
-	require.NoError(t, err)
-	require.That(t, len(p.Worktrees) == 257 && p.Worktrees[0].Cwd == project, "project plus 256 siblings")
-	add(filepath.Join(root, "overflow"))
-	_, err = parseWorktrees(project, records.String())
-	require.That(t, err != nil && wireErr(err).Code == proto.CodeBadRequest, "must not silently truncate")
-}
 
 func TestWorktreeResetRejectsConcurrentCommit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
 	repo := newRepo(t)
-	old, err := worktreeGit(t.Context(), repo, "rev-parse", "HEAD")
-	require.NoError(t, err)
-	// A commit landed after checkBranch but before the final ref update.
-	gitIn(t, repo, "commit", "--allow-empty", "-qm", "concurrent")
+	tip := func(ref string) string {
+		t.Helper()
+		out, err := worktreeGit(t.Context(), repo, "rev-parse", ref)
+		require.NoError(t, err)
+		return strings.TrimSpace(out)
+	}
+	old := tip("HEAD")
 	gitIn(t, repo, "branch", "topic")
-	tip := strings.TrimSpace(old)
-	path := t.TempDir()
-	err = checkoutWorktree(t.Context(), repo, path, "topic", tip, tip)
-	require.That(t, err != nil, "stale reset succeeded")
+	gitIn(t, repo, "commit", "--allow-empty", "-qm", "new base")
+	runner := worktreeRunner()
+	adds, updates := 0, 0
+	var concurrent string
+	runner.Git = func(ctx context.Context, cwd string, args ...string) (string, error) {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" {
+			// A commit lands after checkBranch but before the final ref update.
+			adds++
+			gitIn(t, repo, "commit", "--allow-empty", "-qm", "concurrent")
+			gitIn(t, repo, "branch", "-f", "topic")
+			concurrent = tip("topic")
+		}
+		if args[0] == "update-ref" {
+			updates++
+			require.That(t, args[len(args)-1] == old, "wrong expected tip", args)
+		}
+		return worktreeGit(ctx, cwd, args...)
+	}
+	path := filepath.Join(t.TempDir(), "checkout")
+	_, err := runner.Create(t.Context(), "", worktree.CreateParams{
+		Cwd: repo, Name: "topic", Path: path, OverwriteBranchHead: old,
+	})
+	require.That(t, adds == 1 && updates == 1, "expected one checkout and one compare-and-swap", adds, updates)
+	require.That(t, errors.Is(worktreeError(err), errWorktreeAddFailed), "stale reset succeeded", err)
 	ref, err := worktreeGit(t.Context(), path, "symbolic-ref", "HEAD")
 	require.NoError(t, err)
 	require.That(t, ref == "refs/heads/topic\n", "branch not claimed")
-	head, err := worktreeGit(t.Context(), repo, "rev-parse", "topic")
+	head := tip("topic")
+	require.That(t, head != old && head == concurrent, "concurrent commit was overwritten", head, concurrent)
+}
+
+func TestWorktreeAddOutcomeUnknown(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo, path := newRepo(t), filepath.Join(t.TempDir(), "checkout")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runner := worktreeRunner()
+	adds := 0
+	runner.Git = func(ctx context.Context, cwd string, args ...string) (string, error) {
+		out, err := worktreeGit(ctx, cwd, args...)
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" {
+			adds++
+			require.NoError(t, err)
+			cancel() // Git has already claimed the branch and the path.
+			return "", ctx.Err()
+		}
+		return out, err
+	}
+	_, err := runner.Create(ctx, "", worktree.CreateParams{Cwd: repo, Name: "topic", Path: path})
+	err = worktreeError(err)
+	require.That(t, adds == 1 && errors.Is(err, errWorktreeUnknown) && wireErr(err).Code == proto.CodeUnknown, err)
+	hint := agentToolError("create_subagent", nil, err).Error()
+	require.That(t, strings.HasPrefix(hint, "worktree_unknown;") && strings.Contains(hint, "do not resend"), hint)
+	_, err = os.Lstat(filepath.Join(path, ".git"))
 	require.NoError(t, err)
-	require.That(t, head != old, "concurrent commit was overwritten")
 }
 
 func TestWorktreesIgnoreInheritedGitEnvironment(t *testing.T) {

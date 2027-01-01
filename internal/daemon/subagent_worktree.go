@@ -7,6 +7,7 @@ import (
 	"regexp"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/worktree"
 )
 
 // agentWorktree uses the first twelve lower-case base32 digits of rand.Text.
@@ -33,7 +34,7 @@ func (s *Server) subagentWorktreeIdentity(ctx context.Context, parent, child cat
 // establishes that provenance. Recheck the same immutable facts after deletion.
 func (s *Server) delegatedCheckout(ctx context.Context, parent, child catalog.Logical, deleted bool) bool {
 	cwd, project := child.CWD, cmp.Or(parent.ProjectCWD, parent.CWD)
-	dir := defaultWorktreeDir(s.cfg.StateDir)
+	dir := worktree.DefaultDir(s.cfg.StateDir)
 	if child.DelegatedBy != parent.ID || cwd == parent.CWD || child.ProjectCWD != project ||
 		dir == "" || filepath.Dir(cwd) != dir || !agentCheckoutName.MatchString(filepath.Base(cwd)) {
 		return false
@@ -45,5 +46,5 @@ func (s *Server) delegatedCheckout(ctx context.Context, parent, child catalog.Lo
 			return false
 		}
 	}
-	return checkWorktreeParent(dir, false) == nil
+	return worktreeRunner().CheckParent(dir, false) == nil
 }

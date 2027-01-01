@@ -1,6 +1,6 @@
 //go:build unix
 
-package daemon
+package preview
 
 import (
 	"bytes"
@@ -16,65 +16,62 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/proto"
 	_ "golang.org/x/image/webp"
 )
 
-var previewMIME = map[string]string{
+var mimeTypes = map[string]string{
 	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 	".gif": "image/gif", ".webp": "image/webp",
 	".html": "text/html", ".htm": "text/html", ".svg": "image/svg+xml",
 }
 
-func previewUnavailable(reason string) error {
-	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: "file preview unavailable"}
-}
-
-func readFilePreview(cwd, name string) (proto.FSPreviewResult, error) {
-	var result proto.FSPreviewResult
-	target := previewPath(cwd, name)
+// Read walks the requested path without following symlinks and returns no
+// partial data or filesystem details on failure.
+func Read(cwd, name string) (Result, error) {
+	var result Result
+	target := targetPath(cwd, name)
 	path, err := filepath.Rel(cwd, target)
 	if err != nil || target == "" {
-		return result, previewNotFound()
+		return result, ErrNotFound
 	}
-	f, size := openPreview(target)
+	f, size := openRegular(target)
 	if f == nil {
-		return result, previewNotFound()
+		return result, ErrNotFound
 	}
 	defer f.Close()
 
-	mime := previewMIME[strings.ToLower(filepath.Ext(path))]
+	mime := mimeTypes[strings.ToLower(filepath.Ext(path))]
 	if mime == "" {
-		return result, previewUnavailable("unsupported")
+		return result, ErrUnsupported
 	}
 	limit := int64(8 << 20)
 	if mime == "text/html" || mime == "image/svg+xml" {
 		limit = 1 << 20
 	}
 	if size > limit {
-		return result, previewUnavailable("too_large")
+		return result, ErrTooLarge
 	}
 	if size <= 0 {
-		return result, previewUnavailable("unsupported")
+		return result, ErrUnsupported
 	}
 	// One allocation, bounded even if the file grows. Reject short reads
 	// and never return the prefix of a file that exceeded the limit.
 	data := make([]byte, size+1)
 	n, err := io.ReadFull(f, data)
 	if int64(n) > limit {
-		return result, previewUnavailable("too_large")
+		return result, ErrTooLarge
 	}
 	if err != io.ErrUnexpectedEOF || int64(n) != size {
-		return result, previewNotFound()
+		return result, ErrNotFound
 	}
 	data = data[:n]
-	if !validPreview(mime, data) {
-		return result, previewUnavailable("unsupported")
+	if !validContent(mime, data) {
+		return result, ErrUnsupported
 	}
-	return proto.FSPreviewResult{Path: path, MIMEType: mime, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return Result{Path: path, MIMEType: mime, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
-func validPreview(mime string, data []byte) bool {
+func validContent(mime string, data []byte) bool {
 	if mime == "text/html" || mime == "image/svg+xml" {
 		if !utf8.Valid(data) {
 			return false
@@ -93,7 +90,7 @@ func validPreview(mime string, data []byte) bool {
 		if strings.HasPrefix(http.DetectContentType(src), "text/html;") {
 			return !svgRoot(src)
 		}
-		return previewHTMLOpening(src)
+		return htmlOpening(src)
 	}
 	if http.DetectContentType(data) != mime {
 		return false
@@ -105,7 +102,7 @@ func validPreview(mime string, data []byte) bool {
 }
 
 // Supplement net/http's short HTML signature list within the same sniff window.
-func previewHTMLOpening(src []byte) bool {
+func htmlOpening(src []byte) bool {
 	if len(src) == 0 || src[0] != '<' {
 		return false
 	}
