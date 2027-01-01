@@ -59,9 +59,17 @@ func TestWatchWorkingParentFocus(t *testing.T) {
 	if cmd, handled := m.tooltipClick(remove.x, remove.y); cmd != nil || handled {
 		t.Error("stale Delete hit while keyboard focus was on the checking parent")
 	}
+	press(t, m, key(tea.KeyEscape))
+	if cmd, handled := m.tooltipClick(remove.x, remove.y); cmd != nil || handled {
+		t.Error("leaving keyboard focus revived a stale Delete hit before View")
+	}
+	m.sideFocus = true
 	mustNotContain(t, m, "Private", "Archive", "Delete")
 	require.That(t, len(m.sidebarSessions()) == 1 && m.choice == sessionChoice(m, 0), "lost identity during check")
 	guest := m.daemonKey()
+	if m.sidebarPointer(3, historyY(m, "owner")) == pointerHand {
+		t.Error("non-actionable parent had a hand pointer")
+	}
 	press(t, m, key(tea.KeyEnter), key(tea.KeyF2), key(tea.KeyDelete), key('d', tea.ModCtrl), key('1', tea.ModCtrl))
 	require.That(t, m.sidebarClick(3, historyY(m, "owner")) == nil && m.top() == nil && m.daemonKey() == guest, "unverified parent was actionable")
 	noQueuedRequest(t, remote)
@@ -95,6 +103,40 @@ func wantParentOpened(t *testing.T, m *Model, remote *fakeDaemon, msg watchMsg) 
 		}
 	}
 	require.That(t, slices.Equal(calls, []string{"open owner", "subscribe owner"}), calls)
+}
+
+func TestWatchWorkingParentProjectFocus(t *testing.T) {
+	m, remote, msg := parentWorkspace(t, proto.StatusWorking)
+	s := m.workspace
+	s.projects = []proto.Project{{Cwd: "/project", Name: "Build"}}
+	owner := proto.SessionSummary{LogicalID: "owner", ProjectCwd: "/project", Cwd: "/private", File: "/private/history", Title: "Verified"}
+	// Establish the parent's group from the ID result alone.
+	confirm := func(head, lookup tea.Cmd) {
+		t.Helper()
+		remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+		m.watchRecentReady(head().(watchRecentMsg))
+		answerActive(remote, owner)
+		m.receiveWatch(watchStep(t, lookup))
+		wantPages(t, remote, proto.SessionsListParams{ByLastUser: true}, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	}
+	confirm(parentRefresh(t, m, msg))
+	m.opts.SidebarByProject = true
+	project := m.sidebarGroups()[0]
+	m.opts.ExpandedProjects = []string{project.Key} // No project stays folded.
+	require.That(t, slices.Equal(sessionNames(m), []string{"Verified"}))
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
+	head, lookup := parentRefresh(t, m, msg)
+	rows := m.sidebarSessions()
+	if len(rows) != 1 || rows[0].group.Key != project.Key || m.choice != sessionChoice(m, 0) {
+		t.Errorf("checking the off-page parent moved it out of the focused project: %v choice=%d", sessionNames(m), m.choice)
+	} else {
+		require.That(t, rows[0].hidden && rows[0].entry.sum == (proto.SessionSummary{LogicalID: "owner"}))
+		mustNotContain(t, m, "Verified", "/private", "Archive", "Delete")
+	}
+	confirm(head, lookup)
+	require.That(t, m.sideFocus && m.choice == sessionChoice(m, 0), "lost focus on restore", m.choice)
+	press(t, m, key(tea.KeyEnter))
+	wantParentOpened(t, m, remote, msg)
 }
 
 func TestWatchRetiredParentOrder(t *testing.T) {
@@ -252,6 +294,42 @@ func TestForegroundRetainedParent(t *testing.T) {
 	wantRefresh(t, d, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
 }
 
+func TestWatchParentWrongLookupIdentity(t *testing.T) {
+	m, remote, msg := parentWorkspace(t, proto.StatusWorking)
+	// A full-looking result for another ID cannot prove the requested
+	// parent's absence. Its checking row must not become an archive.
+	answerActive(remote, proto.SessionSummary{LogicalID: "unrelated", Title: "Wrong"})
+	m.receiveWatch(watchStep(t, m.watchTitles(m.workspace, msg.watch)))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	rows := m.sidebarSessions()
+	require.That(t, len(rows) == 1 && rows[0].hidden && rows[0].entry.sum.LogicalID == "owner", sessionNames(m))
+	mustNotContain(t, m, "Private", "Wrong")
+}
+
+func TestWatchArchivedParentNotRequeried(t *testing.T) {
+	m, remote, msg := parentWorkspace(t, "")
+	msg.live = []proto.SessionInfo{{LogicalID: "a", DelegatedBy: "owner", Status: proto.StatusWaiting}}
+	remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+	m.receiveWatch(watchStep(t, m.receiveWatch(msg)().(tea.BatchMsg)[0]))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	msg.live = append(msg.live, proto.SessionInfo{LogicalID: "b", DelegatedBy: "other", Status: proto.StatusWaiting})
+	answerActive(remote, proto.SessionSummary{LogicalID: "other", Title: "Other"})
+	m.receiveWatch(watchStep(t, m.receiveWatch(msg)().(tea.BatchMsg)[0]))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"other"}})
+	require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting", "Other"}), sessionNames(m))
+}
+
+func TestWatchParentCardRename(t *testing.T) {
+	m, remote, msg := parentWorkspace(t, "")
+	msg.live = []proto.SessionInfo{{LogicalID: "owner", Session: "main", Status: proto.StatusWorking, IndexName: "Old", Title: "Old"}}
+	m.receiveWatch(msg)
+	msg.live = []proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}}
+	answerActive(remote, proto.SessionSummary{LogicalID: "owner", IndexName: "Current", Title: "Current"})
+	m.receiveWatch(watchStep(t, m.receiveWatch(msg)().(tea.BatchMsg)[0]))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	require.That(t, slices.Equal(sessionNames(m), []string{"Current"}), "retained the card's older alias", sessionNames(m))
+}
+
 func TestWatchUnreadParentTitle(t *testing.T) {
 	m, remote, msg := parentWorkspace(t, "")
 	msg.live = []proto.SessionInfo{{LogicalID: "owner", Session: "main", Status: proto.StatusWorking}}
@@ -271,8 +349,68 @@ func TestWatchUnreadParentTitle(t *testing.T) {
 		t.Fatal("title and visibility did not resolve for the same unread owner", sessionNames(m))
 	}
 	noQueuedRequest(t, remote)
+	// This card remains actionable after its child is gone. A peer can
+	// archive and restore it without ever starting another writer.
+	for _, archived := range []bool{true, false} {
+		head, lookup := parentRefresh(t, m, msg)
+		mustNotContain(t, m, "Unread", "Archive", "Delete")
+		remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+		m.watchRecentReady(head().(watchRecentMsg))
+		if !archived {
+			answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Restored", IndexName: "Restored"})
+		}
+		m.receiveWatch(watchStep(t, lookup))
+		wantPages(t, remote, proto.SessionsListParams{ByLastUser: true}, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+		if archived {
+			require.That(t, len(m.sidebarSessions()) == 0, "archived unread card remained actionable")
+		} else {
+			require.That(t, slices.Equal(sessionNames(m), []string{"Restored"}) && m.sidebarSessions()[0].tab.unread, sessionNames(m))
+		}
+	}
 	clickAt(t, m, 3, historyY(m, "owner"))
 	wantParentOpened(t, m, remote, msg)
+}
+
+func TestForegroundParentAfterFailedRefresh(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	answerActive(d, proto.SessionSummary{LogicalID: "owner", Title: "Private"})
+	drain(t, m, m.history())
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
+	d.on(proto.MethodSessionsList, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
+	drain(t, m, m.update(historyTick(t, m)))
+	wantRefresh(t, d)
+	// The old page predates the change. The parent is discovered only
+	// after the refresh failed; there was no parent check to invalidate.
+	drain(t, m, m.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}}))
+	require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting"}), sessionNames(m))
+	wantPages(t, d, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+}
+
+func TestWatchParentAppearsAtHandoff(t *testing.T) {
+	for _, previousWriter := range []bool{false, true} {
+		m, remote, msg := parentWorkspace(t, "")
+		s := m.workspace
+		s.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private"}}
+		child := proto.SessionInfo{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+		if previousWriter {
+			// The writer may leave during the gap between connections.
+			m.updateParked(s, msg.info, []proto.SessionInfo{{LogicalID: "owner", Session: "before"}, child})
+		}
+		remote.on(proto.MethodSessionsLive, liveRows(child))
+		remote.on(proto.MethodSessionsList, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
+		drain(t, m, m.followChat(s.item()))
+		if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting"}) {
+			t.Errorf("prior writer=%v: failed foreground bootstrap exposed %v", previousWriter, got)
+		}
+		for _, f := range queued(remote) {
+			require.That(t, f.Method != proto.MethodSessionOpen && f.Method != proto.MethodSessionSubscribe, "handoff opened a stale parent")
+		}
+		answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Fresh"})
+		drain(t, m, m.update(historyTick(t, m)))
+		wantRefresh(t, remote)
+		require.That(t, slices.Equal(sessionNames(m), []string{"Fresh"}), sessionNames(m))
+	}
 }
 
 func TestWatchUnverifiedParent(t *testing.T) {

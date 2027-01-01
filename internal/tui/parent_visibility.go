@@ -77,49 +77,61 @@ func (s *daemonScope) retainsParent(id string, summaries []*tab) bool {
 	return false
 }
 
-func (s *daemonScope) setLive(live []proto.SessionInfo, summaries []*tab) bool {
+func (s *daemonScope) setLive(live []proto.SessionInfo, summaries []*tab, currentPrefix int) bool {
 	oldLive := s.running
 	s.running = live
+	parents := make(map[string]*parentState)
+	for _, r := range live {
+		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
+			parents[id] = nil
+		}
+	}
 	for _, r := range oldLive {
 		if r.Hidden && r.LogicalID != "" {
 			s.hideUntilListed(r.LogicalID)
 		}
+		if _, active := parents[r.DelegatedBy]; active && sidebar.VisibleStatus(r) != "" {
+			parents[r.DelegatedBy] = s.parents[r.DelegatedBy]
+		}
 	}
-	parents := make(map[string]*parentState)
 	for _, r := range live {
 		delete(s.hidden, r.LogicalID)
-		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
-			parents[id] = s.parents[id]
+	}
+	need, discovered := false, false
+	for id, p := range parents {
+		if p != nil {
+			continue // still active; keep its own pending or settled evidence
+		}
+		if prior := s.parents[id]; prior != nil {
+			parents[id] = prior
+			if s.cards != nil {
+				// An earlier activation cannot authorize this one.
+				prior.version, prior.visibility = s.nextListID(), parentUnverified
+				need = true
+			}
+		} else {
+			discovered = true
 		}
 	}
 	// Only a newly discovered parent can take its initial state from
 	// foreground history. A parked page proves only a past send.
-	if len(parents) > 0 {
-		for _, row := range s.recent {
+	if discovered {
+		for i, row := range s.recent {
 			id := row.LogicalID
 			if p, child := parents[id]; child && p == nil {
 				p = &parentState{version: s.nextListID()}
 				p.row.LastUserAt = row.LastUserAt
-				if s.cards == nil {
+				if i < currentPrefix {
 					p.row, p.visibility = row, parentVisible
 				}
 				parents[id] = p
 			}
 		}
 	}
-	need := false
 	for id, p := range parents {
 		if p == nil {
 			p = &parentState{version: s.nextListID()}
 			parents[id] = p
-		}
-		if s.cards != nil && s.parents[id] != nil && !slices.ContainsFunc(oldLive, func(r proto.SessionInfo) bool {
-			return r.DelegatedBy == id && sidebar.VisibleStatus(r) != ""
-		}) {
-			// Cached evidence can fence old replies after retirement, but
-			// cannot authorize a new activation on a parked host.
-			p.version, p.visibility = s.nextListID(), parentUnverified
-			need = true
 		}
 		if s.hidden[id] {
 			p.visibility = parentArchived
@@ -148,10 +160,7 @@ func (s *daemonScope) setLive(live []proto.SessionInfo, summaries []*tab) bool {
 			if p := parents[r.LogicalID]; p != nil && !s.hasWriter(r.LogicalID) {
 				// A hint while the writer was present could not check
 				// indexed visibility. Check it once when the writer exits.
-				p.version = s.nextListID()
-				if !r.Hidden {
-					p.visibility = parentUnverified
-				}
+				p.version, p.visibility = s.nextListID(), parentUnverified
 				need = true
 			}
 		}
@@ -159,14 +168,22 @@ func (s *daemonScope) setLive(live []proto.SessionInfo, summaries []*tab) bool {
 	return need
 }
 
-// Only an index change (or a new connection) supersedes all writerless
-// parents. Discovering a different child does not supersede an earlier ID.
+// The old connection no longer vouches even for a live writer.
+func (s *daemonScope) detachParents() {
+	for _, p := range s.parents {
+		if p.visibility == parentVisible {
+			p.visibility = parentUnverified
+		}
+	}
+}
+
+// Only an index change supersedes all writerless parents. Discovering
+// a different child does not supersede an earlier ID.
 func (s *daemonScope) recheckParents() {
-	for id := range s.parentLookups(true) {
+	for id, p := range s.parents {
 		if s.hasWriter(id) {
 			continue
 		}
-		p := s.parents[id]
 		p.version = s.nextListID()
 		if p.visibility == parentVisible {
 			p.visibility = parentUnverified
@@ -176,15 +193,14 @@ func (s *daemonScope) recheckParents() {
 
 func (s *daemonScope) parentLookups(refresh bool) map[string]int {
 	ids := make(map[string]int)
-	for _, r := range s.running {
-		id := r.DelegatedBy
-		if p := s.parents[id]; p != nil && sidebar.VisibleStatus(r) != "" && (p.row.LogicalID == "" || refresh && !s.hasWriter(id)) {
-			ids[id] = 0
-		}
-	}
-	// A previous check can still be outstanding after the last child.
 	for id, p := range s.parents {
-		if p.visibility == parentUnverified {
+		// A retained card can still be archived after the child ends.
+		// Missing metadata alone does not invalidate a known archive.
+		if s.hasWriter(id) {
+			if p.row.LogicalID == "" {
+				ids[id] = 0
+			}
+		} else if refresh || p.visibility == parentUnverified {
 			ids[id] = 0
 		}
 	}
@@ -242,7 +258,15 @@ func (s *daemonScope) beginTitles(ids map[string]int) uint64 {
 	return version
 }
 
-func (s *daemonScope) currentTitles(ids map[string]int, version uint64) {
+// Validate the response against the original request before dropping
+// superseded IDs. Unrelated rows cannot prove that a parent is absent.
+func (s *daemonScope) currentTitles(ids map[string]int, version uint64, rows []proto.SessionSummary) {
+	for _, row := range rows {
+		if _, ok := ids[row.LogicalID]; !ok {
+			clear(ids)
+			return
+		}
+	}
 	for id := range ids {
 		if p := s.parents[id]; p != nil && version < p.version {
 			delete(ids, id)
@@ -256,6 +280,9 @@ func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list p
 	}
 	rows := make(titleRows, len(list.Sessions))
 	rows.add(list.Sessions)
+	if len(rows) != len(list.Sessions) {
+		return // duplicate IDs are not a complete accounting
+	}
 	for id := range requested {
 		if s.parents[id] == nil {
 			continue
@@ -267,11 +294,17 @@ func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list p
 		}
 	}
 	for _, t := range tabs {
-		if id, ok := requested[t.logicalID]; !ok || id != t.id || t.pendingTitle == nil {
+		target, ok := requested[t.logicalID]
+		if !ok || target != 0 && target != t.id {
 			continue
 		}
-		s.applyHistoryTitle(t, rows[t.logicalID])
-		if !list.TitlesPending {
+		// A visibility check can also carry an indexed rename, even
+		// when an idle card already has a title.
+		pending := target == t.id && t.pendingTitle != nil
+		if pending || t.summary != nil && s.parents[t.logicalID] != nil {
+			s.applyHistoryTitle(t, rows[t.logicalID])
+		}
+		if pending && !list.TitlesPending {
 			t.pendingTitle = nil
 		}
 	}

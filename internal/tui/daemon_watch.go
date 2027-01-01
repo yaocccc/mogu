@@ -192,7 +192,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 				p.visibility = parentVisible
 			}
 		}
-		s.currentTitles(v.titles, v.listID)
+		s.currentTitles(v.titles, v.listID, v.listed.Sessions)
 		s.updateTitles(s.tabs, v.titles, v.listed)
 		if next := w.titleRefresh; next != noTitles {
 			w.titleRefresh = noTitles
@@ -443,7 +443,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
-	needParents := s.setLive(live, nil)
+	needParents := s.setLive(live, nil, 0)
 	needTitles := m.mergeLive(s, live, same, canUseHandles)
 	s.openedLive = true
 	return needTitles || needParents

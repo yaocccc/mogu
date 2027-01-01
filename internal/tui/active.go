@@ -107,7 +107,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	first := !m.openedLive
 	var cmds []tea.Cmd
 	m.updateSideChoices(func() {
-		if m.setLive(live, m.summaries) && m.conn != nil {
+		if m.setLive(live, m.summaries, m.currentRecentPrefix()) && m.conn != nil {
 			cmds = append(cmds, m.requestTitles(m.parentLookups(false)))
 		}
 		s := m.activeScope()

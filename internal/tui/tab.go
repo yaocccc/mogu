@@ -438,7 +438,7 @@ func (m *Model) requestTabTitles() tea.Cmd {
 	// Fold off-page parents into the existing batched ID lookup.
 	missing := m.parentLookups(true)
 	if len(missing) > 0 {
-		for _, row := range m.recent {
+		for _, row := range m.recent[:m.currentRecentPrefix()] {
 			if m.visibility(row.LogicalID) == parentVisible {
 				delete(missing, row.LogicalID)
 			}
@@ -489,7 +489,7 @@ func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 		return
 	}
 	m.updateSideChoices(func() {
-		m.currentTitles(r.titleTabs, r.listID)
+		m.currentTitles(r.titleTabs, r.listID, list.Sessions)
 		m.updateTitles(m.summaries, r.titleTabs, list)
 		m.pruneResume()
 		for i := range list.Sessions {

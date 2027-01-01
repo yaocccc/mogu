@@ -129,6 +129,7 @@ func (m *Model) restoreSideFocus() func() {
 	}
 	return func() {
 		after := m.sideChoices()
+		m.side.validateTooltip(after)
 		// Only this pager revealing a page can transfer focus to a row.
 		// New live work or another group's page can also grow the list.
 		if pager != nil && pager.visiblePages() > pages && len(after.items) > len(before.items) &&
@@ -494,6 +495,9 @@ func (m *Model) sideHit(s sideChoices, l render.SidebarLayout, x, y int) (int, s
 		return -1, ""
 	}
 	n += l.HistoryOffset
+	if item := &s.items[n]; item.hidden && item.activity.WaitingChild == "" {
+		return -1, ""
+	}
 	row := s.items[n].row
 	action := render.SidebarRowActionAt(row, inner, cx)
 	if row.Kind == "spacer" || row.Kind == "notice" || row.Kind == "pager" && action == "" || cx < 0 && row.Kind != "heading" && row.Kind != "project" {

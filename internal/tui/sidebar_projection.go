@@ -382,7 +382,13 @@ func (s *sideChoices) projects(src *sideSource, groups []sidebar.Group) {
 		}
 	}
 	for _, i := range src.extras() {
-		root := sidebar.GroupRoot(ws.projects, i.entry.sum)
+		membership := i.entry.sum
+		if i.hidden && ws.visibility(membership.LogicalID) == parentUnverified {
+			// Keep the known group without copying a private path or
+			// any controls back to the neutral target.
+			membership = ws.parents[membership.LogicalID].row
+		}
+		root := sidebar.GroupRoot(ws.projects, membership)
 		byRoot[root] = append(byRoot[root], i)
 	}
 	for _, g := range groups {

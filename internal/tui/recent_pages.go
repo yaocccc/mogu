@@ -31,6 +31,7 @@ type recentPager struct {
 
 type sessionPage struct {
 	cursor  string
+	version uint64 // foreground history version that actually supplied this page
 	start   int
 	pending bool
 	waiting bool
@@ -141,6 +142,20 @@ func (s *daemonScope) pager(group string) *recentPager {
 func (m *Model) sidebarRecent() (*recentPager, *[]proto.SessionSummary) {
 	ws := m.sidebarScope()
 	return &ws.recentPages, &ws.recent
+}
+
+// A failed refresh or host switch can leave a usable cached tail.
+// Its cursor is useful, but it cannot authorize a new parent.
+func (m *Model) currentRecentPrefix() int {
+	if len(m.recentPages.pages) == 0 && m.historyVersion != 0 {
+		return 0
+	}
+	for _, page := range m.recentPages.pages {
+		if page.version != m.historyVersion {
+			return page.start
+		}
+	}
+	return len(m.recent)
 }
 
 func (m *Model) moreRecent() tea.Cmd {
@@ -334,6 +349,7 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 			p.next = l.Next
 		}
 		if s == nil {
+			p.pages[at].version = m.historyVersion
 			m.hydrateTitles(slices.Concat(m.tabs, m.summaries), l.Sessions)
 		} else {
 			s.hydrateTitles(s.tabs, l.Sessions)

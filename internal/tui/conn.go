@@ -180,6 +180,8 @@ func (m *Model) dropConnection() {
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
+	m.historyVersion++
+	m.detachParents()
 	m.meterTickPending = false
 	m.afterConnect = nil
 	// Drop connection-local hides, but not the mask of a cached parent.

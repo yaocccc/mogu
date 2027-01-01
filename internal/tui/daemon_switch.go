@@ -122,7 +122,7 @@ func (m *Model) parkScope() *daemonScope {
 func (m *Model) loadScope(s *daemonScope) {
 	m.daemonScope = *s
 	m.daemonScope.cards, m.daemonScope.watchOnly = nil, false
-	m.recheckParents()
+	m.detachParents()
 	m.daemonURL, m.opts.DaemonLocal, m.opts.Cwd, m.side.historyOffset = s.url, s.local, s.cwd, s.historyOffset
 	m.tabs, m.summaries = nil, nil
 	for _, t := range s.tabs {
@@ -159,7 +159,6 @@ func (m *Model) resetDaemonViews() {
 	m.choice = 0
 	m.sel = mouseSelection{}
 	m.side.tooltip = nil
-	m.historyVersion++
 	m.invalidateViews()
 }
 
