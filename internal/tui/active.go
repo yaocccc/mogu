@@ -115,6 +115,7 @@ func (s *daemonScope) hideUntilListed(id string) {
 // A parent can be off-page and have no open handle. Keep its list
 // metadata only for the lifetime of the child's activity, never as a tab.
 func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
+	oldLive := s.running
 	s.running = live
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
@@ -131,9 +132,13 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 				s.hideUntilListed(r.LogicalID)
 			}
 		}
-		for _, h := range s.recent {
-			if cached, ok := parents[h.LogicalID]; ok && cached.LogicalID == "" {
-				parents[h.LogicalID] = h
+		// A parked page may predate an archive or still be refreshing.
+		// Do not use it to seed a newly discovered parent's title.
+		if s.cards == nil {
+			for _, h := range s.recent {
+				if cached, ok := parents[h.LogicalID]; ok && cached.LogicalID == "" {
+					parents[h.LogicalID] = h
+				}
 			}
 		}
 	}
@@ -142,6 +147,16 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	for id, h := range parents {
 		if _, known := previous[id]; !known && h.LogicalID == "" {
 			return true
+		}
+	}
+	if s.cards != nil && len(parents) > 0 {
+		// A change hint while the writer was present could not check
+		// its indexed visibility. Do so once when the writer leaves.
+		for i := range oldLive {
+			id := oldLive[i].LogicalID
+			if _, parent := parents[id]; parent && !s.hasWriter(id) {
+				return true
+			}
 		}
 	}
 	return false

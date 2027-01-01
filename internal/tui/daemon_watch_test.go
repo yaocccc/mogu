@@ -581,6 +581,84 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	watchClosed(t, v, "watch outlived application")
 }
 
+func TestWatchStaleRecentParentVisibility(t *testing.T) {
+	for _, scenario := range []string{"parked", "refreshing workspace", "writer left"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, front := wideFixture(t)
+			m.setLanguage("en")
+			remote, url := newFakeDaemon(t)
+			info := proto.DaemonInfo{StartedAt: 1, DefaultCwd: "/remote"}
+			var targets []DaemonTarget
+			switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
+			require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
+			c, err := client.Dial(m.ctx, url, switchCredential)
+			require.NoError(t, err)
+			defer c.Close()
+			s := &daemonScope{key: url, url: url, info: info, visited: true, openedLive: true, cards: map[*tab]parkedCard{}}
+			s.cur = m.allocTab("/remote")
+			s.tabs = []*tab{s.cur}
+			s.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private"}}
+			w := &daemonWatch{item: s.item(), online: true, conn: c}
+			m.parked[url], m.watches[url] = s, w
+			child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+			remote.on(proto.MethodSessionsLive, liveRows(child))
+			remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+			msg := watchMsg{watch: w, conn: c, info: info}
+			var page tea.Cmd
+			switch scenario {
+			case "refreshing workspace":
+				m.workspace = s
+				change := msg
+				change.recent = true
+				refresh := m.receiveWatch(change)
+				require.That(t, s.recentPages.busy, "expected a workspace refresh")
+				page = refresh().(tea.BatchMsg)[0]
+			case "writer left":
+				parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Status: proto.StatusIdle}
+				m.updateParked(s, info, []proto.SessionInfo{parent, child})
+			}
+
+			// A parked page can predate an archive. A waiting child may
+			// appear before the next page arrives, or without a new page.
+			msg.live = []proto.SessionInfo{child}
+			cmd := m.receiveWatch(msg)
+			if page != nil {
+				m.watchRecentReady(page().(watchRecentMsg))
+				wantPages(t, remote, proto.SessionsListParams{ByLastUser: true})
+			}
+			if !w.titleBusy {
+				t.Fatal("stale page prevented parent lookup", sessionNames(m))
+			}
+			if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting"}) {
+				t.Errorf("copied a parked page into the unverified parent: %v", got)
+			}
+			m.receiveWatch(watchStep(t, cmd().(tea.BatchMsg)[0]))
+			wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+			require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting"}), sessionNames(m))
+			m.receiveWatch(msg)
+			require.That(t, !w.titleBusy, "unchanged live snapshot reissued the lookup")
+			y := sessionY(m, 0)
+			move(m, 3, y)
+			mustNotContain(t, m, "Private", "Archive", "Delete")
+			if _, ok := m.sidebarTooltipBox(); ok {
+				t.Fatal("archived parent offered management actions")
+			}
+			clickAt(t, m, 3, y)
+			require.That(t, m.daemonKey() == url && m.cur.logicalID == "child" && m.cur.ready, "click did not open the remote child")
+			var opened []string
+			for _, f := range queued(remote) {
+				if f.Method == proto.MethodSessionOpen {
+					p, err := decode[proto.SessionOpenParams](f.Params)
+					require.NoError(t, err)
+					opened = append(opened, p.LogicalID)
+				}
+			}
+			require.That(t, slices.Equal(opened, []string{"child"}), opened)
+			noQueuedRequest(t, front)
+		})
+	}
+}
+
 func TestWatchParentVisibility(t *testing.T) {
 	m, front := wideFixture(t)
 	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
