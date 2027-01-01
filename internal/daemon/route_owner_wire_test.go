@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -24,6 +25,56 @@ func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
 	got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)})
 	require.That(p.t, slices.Equal(got.Commands, []proto.Command{{Name: "fixture-command", Source: "extension"}}) &&
 		len(p.journal("get_commands")) == before+1, "native command listing", got)
+}
+
+func TestPiCommandsPreviewWire(t *testing.T) {
+	p := piScenarioDaemon(t, "Commands", 1)
+	rows := callResult[proto.ModelsPreviewResult](p.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: p.root}).Routes
+	require.That(t, len(rows) > 0 && rows[0].CommandPreview && len(p.journal("start")) == 0, rows)
+	// Validation and launch must resolve ".." like session.new, not walk
+	// through the symlink to a different project's extensions.
+	link := filepath.Join(p.root, "link")
+	require.NoError(t, os.Symlink(t.TempDir(), link))
+	v := proto.CommandsPreviewParams{BackendID: p.owner.ID, Cwd: link + "/.."}
+	got := callResult[proto.CommandsResult](p.w, proto.MethodCommandsPreview, v)
+	require.That(t, slices.Equal(got.Commands, []proto.Command{{Name: "fixture-command", Source: "extension"}}), got)
+	v.BackendID = "missing"
+	p.w.fails(proto.CodeUnavailable, proto.MethodCommandsPreview, v)
+	v.BackendID, v.Cwd = p.owner.ID, "."
+	p.w.fails(proto.CodeBadRequest, proto.MethodCommandsPreview, v)
+	starts := p.journal("start")
+	require.That(t, len(starts) == 1 && starts[0]["cwd"] == p.root && starts[0]["previewAgent"] == p.owner.Root &&
+		len(p.journal("get_commands")) == 1 && len(p.journal("prompt")) == 0, starts)
+}
+
+func TestPiCommandsRequireCurrentWriter(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
+	p := piScenarioFixture(t, "Commands", 1)
+	first := p.turn("first", "first").Meta
+	require.That(t, first.Actions.Commands, first)
+	p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
+	cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseCold
+	}).Meta
+	bad := localInput(cold, p.pi, "image", "not sent")
+	bad.Images = []view.Image{{MimeType: "image/png", Data: journeyPNG}}
+	op := p.local(bad)
+	require.That(t, op.State == "failed" && op.Reason == "unsupported_images", op)
+	live := p.w.snapshot(p.h).Meta
+	require.That(t, live.Phase == proto.PhaseLive && live.BindingEpoch != first.BindingEpoch && !live.Actions.Commands, live)
+	requirePiFenced(p.w, p.h)
+	require.That(t, len(p.journal("get_commands")) == 0 && len(p.journal("prompt")) == 1)
+}
+
+func TestPiRunningOwnerCommands(t *testing.T) {
+	p := piScenarioFixture(t, "Commands", 0)
+	p.turn("first", "first")
+	p.hold()
+	m := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && s.Meta.Actions.Commands
+	}).Meta
+	require.That(t, !m.Actions.Compact, m.Actions)
+	p.ownerCommands(m)
 }
 
 func TestPiDraftOwnerActionsWire(t *testing.T) {
@@ -48,10 +99,12 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Commands", i)
-			// The private draft has no durable settings proof until a bound turn.
+			// The first turn has no durable settings proof. The same live
+			// writer can list commands, but compact still needs a proof.
 			m := p.turn("first", "first").Meta
+			require.That(t, m.Actions.Commands && !m.Actions.Compact, m.Actions)
+			p.ownerCommands(m)
 			before := len(p.journal("get_commands"))
-			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h})
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
 			v := localInput(m, p.second, "changed", "switch")

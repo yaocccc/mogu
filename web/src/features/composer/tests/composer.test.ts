@@ -5,6 +5,158 @@ import type { SessionMeta } from '@/protocol/types'
 import { flush, info, meta, snapshot } from '../../../../tests/helpers'
 import { setup, firstRoute, secondRoute, catalog, routed, acceptSubmit, liveTab, wrappers, mountComposer, type } from '../../../../tests/composer-helpers'
 
+describe('command previews', () => {
+  const route = { ...firstRoute, commandPreview: true }
+  const routes = [route, { ...secondRoute, backendId: 'other', commandPreview: true }]
+
+  it('completes a selected draft before the first send and drops a late backend response', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await type(w, '/ext')
+    await env.reply(Methods.ModelsPreview, { routes })
+    expect(env.pending(Methods.CommandsPreview)?.params).toEqual({ cwd: tab.cwd, backendId: route.backendId })
+    tab.staged = { routeId: secondRoute.routeId }
+    await flush()
+    await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-old' }] })
+    expect(w.find('[data-label="/ext-old"]').exists()).toBe(false)
+    expect((await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-current' }] })).params)
+      .toEqual({ cwd: tab.cwd, backendId: 'other' })
+    expect(w.find('[data-label="/ext-current"]').exists()).toBe(true)
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    await type(w, '/ext-current arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.SessionNew, { session: meta('h', { ...routed, source: 'other' }) })).params)
+      .toMatchObject({ routeId: secondRoute.routeId })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routed, source: 'other' }))
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: secondRoute.routeId, text: '/ext-current arg' })
+  })
+
+  it('allows an explicit retry after creation fails without changing preview scope', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, { routes })
+    await type(w, '/ext')
+    await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-one' }] })
+    await type(w, '/ext-one arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await env.fail(Methods.SessionNew, 'busy')
+    expect(tab.draft).toBe('/ext-one arg')
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: route.routeId })
+  })
+
+  it('rechecks the created live owner after the first command was not delivered', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, { routes })
+    const commands = [{ name: 'ext-one' }]
+    await type(w, '/ext')
+    await env.reply(Methods.CommandsPreview, { commands })
+    await type(w, '/ext-one arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    const owner = { ...routed, source: route.backendId, bindingEpoch: 1, actions: { commands: true } }
+    await env.reply(Methods.SessionNew, { session: meta('h', owner) })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], owner))
+    await env.reply(Methods.SessionModels, { routes })
+    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_thinking', undefined, true)
+    expect(tab.draft).toBe('/ext-one arg')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    await env.reply(Methods.SessionCommands, { commands })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, text: '/ext-one arg' })
+  })
+
+  it('does not reuse the first preview after switching away and back', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, { routes })
+    await type(w, '/ext')
+    tab.staged = { routeId: secondRoute.routeId }
+    await flush()
+    tab.staged = { routeId: firstRoute.routeId }
+    await flush()
+    await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-old' }] })
+    expect(w.find('[data-label="/ext-old"]').exists()).toBe(false)
+    await env.reply(Methods.CommandsPreview, { commands: [] })
+    await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-new' }] })
+    expect(w.find('[data-label="/ext-new"]').exists()).toBe(true)
+  })
+
+  it('reserves a known name after changing checkout, including commands discovered in help', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, { routes })
+    expect(env.pending(Methods.CommandsPreview)).toBeUndefined()
+    const help = mount((await import('@/features/help/HelpModal.vue')).default)
+    wrappers.push(help)
+    await env.reply(Methods.CommandsPreview, { commands: [{ name: 'ext-old', source: 'extension' }] })
+    expect(help.text()).toContain('/ext-old')
+    env.store.setDraftWorktree(tab, '/tree')
+    await flush()
+    expect(help.text()).not.toContain('/ext-old')
+    await env.reply(Methods.ModelsPreview, catalog)
+    await type(w, '/ext-old arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(tab.draft).toBe('/ext-old arg')
+  })
+
+  it('uses the confirmed history route while the new epoch model directory is pending', async () => {
+    const env = await setup()
+    const owner = { logicalId: 'L', source: route.backendId, actions: { commands: true },
+      model: { id: route.model, provider: route.provider } }
+    const tab = await liveTab(env, 'h', { ...owner, phase: 'cold', bindingEpoch: 0 })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, { routes })
+    await type(w, '/ext')
+    const commands = [{ name: 'ext-cold' }]
+    await env.reply(Methods.CommandsPreview, { commands })
+    await type(w, '/ext-cold arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', { ...owner, bindingEpoch: 1 }) })
+    await env.reply(Methods.SessionCommands, { commands })
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, text: '/ext-cold arg' })
+  })
+
+  it.each(['present', 'gone', 'edited', 'revoked'])('previews cold without waking and checks the live command on Enter: %s', async outcome => {
+    const env = await setup()
+    const owner = { ...routed, source: route.backendId, actions: { commands: true } }
+    const tab = await liveTab(env, 'h', { ...owner, phase: 'cold', bindingEpoch: 5 })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, { routes })
+    await type(w, '/ext')
+    const commands = [{ name: 'ext-cold' }]
+    await env.reply(Methods.CommandsPreview, { commands })
+    expect(w.find('[data-label="/ext-cold"]').exists()).toBe(true)
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    await type(w, '/ext-cold arg')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionCommands)?.params).toEqual({ session: 'h', target: { bindingEpoch: 5, phase: 'cold' } })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    if (outcome === 'edited') await type(w, '/ext-cold edited')
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', { ...owner, bindingEpoch: 6 }) })
+    if (outcome === 'revoked') {
+      env.sock().event('session.patch', { session: 'h', revision: 3, meta: meta('h', { ...owner, bindingEpoch: 6, readOnly: true }) })
+      env.sock().event('session.patch', { session: 'h', revision: 4, meta: meta('h', { ...owner, bindingEpoch: 6 }) })
+    }
+    await env.reply(Methods.SessionCommands, { commands: outcome === 'gone' ? [] : commands })
+    if (outcome === 'present') {
+      expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, text: '/ext-cold arg' })
+    } else {
+      expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+      expect(tab.draft).toBe(outcome === 'edited' ? '/ext-cold edited' : '/ext-cold arg')
+    }
+  })
+})
+
 describe('owner actions', () => {
   const target = { phase: 'live' as const, bindingEpoch: 7 }
 
@@ -78,6 +230,10 @@ describe('owner actions', () => {
     await type(w, '/new-owner')
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'new-owner', source: 'skill' }] })
     expect(w.find('[data-label="/new-owner"]').exists()).toBe(true)
+    const help = mount((await import('@/features/help/HelpModal.vue')).default)
+    wrappers.push(help)
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'new-owner', source: 'skill' }] })
+    expect(help.text()).toContain('/new-owner')
     env.sock().drop()
     await flush()
     expect(w.find('[data-label="/new-owner"]').exists()).toBe(false)

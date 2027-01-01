@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, isDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
+import { abort, commandSource, getTab, isBusy, isDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
 import { draftImagesReset } from '@/stores/attachments'
 import { cannotHandoff, handoffPending } from '@/features/handoff/handoff'
 import { toast, ui } from '@/stores/ui'
@@ -120,12 +120,19 @@ watch(text, (v) => {
   if (recall && recall.entries[recall.index] !== v) recall = null
 })
 
-// Only actual typing is discovery. Restoring a draft, switching tabs or
-// reconnecting with "/" already in the editor never starts a request.
+// Keep an explicitly opened slash list current if the model directory
+// arrives late or the user switches backends. Restoring text isn't input.
+let slashTab: Tab | null = null
+watch([() => props.tab, () => connection.generation, kind], () => { slashTab = null }, { flush: 'sync' })
 function onInput() {
   syncCaret()
-  if (kind.value === 'slash') void loadCommands(props.tab)
+  slashTab = kind.value === 'slash' ? props.tab : null
+  if (slashTab) void loadCommands(slashTab)
 }
+watch(() => commandSource(props.tab)?.key, () => {
+  const grant = commandSource(props.tab)
+  if (slashTab && slashTab === props.tab && grant && 'preview' in grant) void loadCommands(slashTab)
+})
 
 watch(
   () => (kind.value === 'file' ? fileKey() : ''),

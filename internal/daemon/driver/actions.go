@@ -8,6 +8,11 @@ type CommandSource interface {
 	Commands(context.Context) ([]Command, error)
 }
 
+// CommandPreviewer lists commands for a project without opening or creating a session.
+type CommandPreviewer interface {
+	PreviewCommands(ctx context.Context, cwd string) ([]Command, error)
+}
+
 type Command struct {
 	Name, Description, Source string
 }

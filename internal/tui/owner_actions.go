@@ -42,6 +42,7 @@ type ownerState struct {
 	scope           ownerScope
 	actions         proto.SessionActions
 	commands        uint64
+	preview         proto.CommandsPreviewParams
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -95,6 +96,21 @@ func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
 	return m.send()
 }
 
+// Keep names only: a draft can outlive its command grant or backend.
+func (t *tab) retireCommands() {
+	o := &t.owner
+	o.commands++
+	o.preview = proto.CommandsPreviewParams{}
+	for _, c := range t.commands {
+		if o.retiredCommands == nil {
+			o.retiredCommands = make(map[string]bool)
+		}
+		o.retiredCommands[c.Name] = true
+	}
+	t.commands = nil
+	t.commandsLoaded, t.commandsLoading = false, false
+}
+
 func (m *Model) syncOwner(t *tab) tea.Cmd {
 	s := &t.snapshot.Meta
 	o := &t.owner
@@ -107,16 +123,7 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	old := o.actions
 	o.scope, o.actions = scope, a
 	if changed || old.Commands != a.Commands {
-		o.commands++
-		// Keep names only: a draft can outlive its command grant.
-		for _, c := range t.commands {
-			if o.retiredCommands == nil {
-				o.retiredCommands = make(map[string]bool)
-			}
-			o.retiredCommands[c.Name] = true
-		}
-		t.commands = nil
-		t.commandsLoaded, t.commandsLoading = false, false
+		t.retireCommands()
 	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false
@@ -135,6 +142,9 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if changed || old != a {
 		m.refreshSlash(t)
 	}
+	if s.Phase == proto.PhaseCold {
+		return m.syncCommandPreview(t)
+	}
 	if a.Commands && (!old.Commands || changed && t.comp.kind == '/') {
 		return m.loadCommands(t)
 	}
@@ -142,9 +152,11 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 }
 
 // Check before processing errors or clearing a newer request's flags.
-func (t *tab) staleAction(r request) bool {
+func (m *Model) staleAction(t *tab, r request) bool {
 	wrongOwner := t == nil || t.id != r.tab || t.epoch != r.epoch
 	switch r.method {
+	case proto.MethodCommandsPreview:
+		return wrongOwner || r.version != t.owner.commands || t.owner.preview != m.commandPreview(t)
 	case proto.MethodSessionCommands:
 		if r.wake != nil {
 			return t == nil || t.owner.wake != r.wake

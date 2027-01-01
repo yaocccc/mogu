@@ -132,6 +132,7 @@ func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {
 }
 
 func (t *tab) setDraftTarget(project, cwd string) {
+	t.retireCommands()
 	t.treeNameClash = false
 	t.projectCwd = project
 	if cwd == project {

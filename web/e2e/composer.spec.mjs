@@ -59,6 +59,11 @@ async function modelIs(page, model, thinking) {
 test('completion, model panel, direct sending and stopping', async () => {
   const { context, page, errors } = await site.open()
   const input = page.getByTestId('composer-input')
+  const nativeCommand = page.locator('[data-testid="completion"] [data-label="/fixture-command"]')
+  await page.getByTestId('draft-project').waitFor()
+  await input.fill('/fixt')
+  await nativeCommand.waitFor({ timeout: 10000 })
+  await page.getByTestId('draft-project').waitFor()
   await sendSettled(page, 'hi')
   await page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
@@ -69,7 +74,9 @@ test('completion, model panel, direct sending and stopping', async () => {
   await input.press('Alt+Enter')
   assert.equal(await input.inputValue(), '/new')
   assert.equal(await page.getByTestId('steer').count(), 0)
-  // "/" lists client commands (and Pi's, none here).
+  // The first reply must not revoke completion on the same live owner.
+  await input.fill('/fixt')
+  await nativeCommand.waitFor({ timeout: 10000 })
   await input.fill('/')
   await page.getByTestId('completion').waitFor()
   await page.locator('[data-testid="completion"] [data-label="/compact"]').waitFor({ timeout: 10000 })
@@ -136,6 +143,8 @@ test('completion, model panel, direct sending and stopping', async () => {
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })
+  await input.fill('/fixt')
+  await nativeCommand.waitFor({ timeout: 10000 })
   // A direct send during a held turn is handled without starting a new one.
   await input.fill('from keyboard')
   assert.equal(await page.getByTestId('steer').count(), 0)

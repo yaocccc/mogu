@@ -299,6 +299,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.delegateOrigin = j.delegatedAt
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		h.routes.acceptedEpoch = h.routes.epoch
 		if j.stableTurn != nil && *j.stableTurn == r.TurnID {
 			r.MessageID = "" // The same turn's stable cursor supersedes this input hint.
 		}

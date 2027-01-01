@@ -193,7 +193,7 @@ func startDirect(cfg Config) (*Client, error) {
 		}()
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.r, out.w, diagnostics.w
-	guard, err := startPiCommand(cmd, cfg.SessionFile != "")
+	guard, err := startPiCommand(cmd)
 	if err != nil && guard == nil {
 		return nil, err
 	}
@@ -914,7 +914,7 @@ func (c *Client) shutdown() {
 	if !exited {
 		cleanupErr = errors.Join(cleanupErr, errors.New("Pi did not exit after shutdown"))
 	}
-	if c.sessionFile != "" {
+	if c.sessionFile != "" || c.guard != nil {
 		c.mu.Lock()
 		waitErr := c.waitErr
 		c.mu.Unlock()
@@ -927,8 +927,13 @@ func (c *Client) shutdown() {
 			if !errors.As(waitErr, &exit) || c.guard != nil && (exit.ExitCode() < 0 || exit.ExitCode() == 125) {
 				c.reaped = false
 			}
-			cleanupErr = errors.Join(cleanupErr, waitErr)
+			// A sessionless probe needs proof of cleanup, not a writer flush.
+			if c.sessionFile != "" || !c.reaped {
+				cleanupErr = errors.Join(cleanupErr, waitErr)
+			}
 		}
+	}
+	if c.sessionFile != "" {
 		if c.forcedShutdown.Load() {
 			cleanupErr = errors.Join(cleanupErr, errors.New("Pi cleanup was forced; session writes may be incomplete"))
 		}

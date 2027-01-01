@@ -305,5 +305,5 @@ func (m *Model) openHelp() tea.Cmd {
 	p.tag = "help"
 	p.message = m.helpText()
 	m.push(p)
-	return nil
+	return m.loadCommands(m.cur)
 }

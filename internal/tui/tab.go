@@ -329,10 +329,8 @@ func (t *tab) recallStep(delta int) bool {
 	return true
 }
 
-// Drafts and owners without a command grant complete client and plugin
-// commands only, even if a previous owner had more commands.
 func (t *tab) offlineCommands() []proto.Command {
-	if !t.actions().Commands {
+	if !t.actions().Commands && t.owner.preview.BackendID == "" {
 		return nil
 	}
 	return t.commands

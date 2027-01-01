@@ -213,9 +213,49 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 	return out
 }
 
-// loadCommands fetches once per advertised owner, never to discover support.
+// A preview is scoped to an available instance and its actual checkout.
+// It never substitutes for the owner grant on an existing session.
+func (m *Model) commandPreview(t *tab) proto.CommandsPreviewParams {
+	var none proto.CommandsPreviewParams
+	s := &t.snapshot.Meta
+	if m.conn == nil || t.cwd == "" || !t.draftOnly() && (!t.writableOwner() ||
+		s.Phase != proto.PhaseCold || !s.Actions.Commands || s.Hidden || s.Cwd != t.cwd) {
+		return none
+	}
+	r, _ := m.nextRoute(t)
+	if !r.Available || !r.CommandPreview || r.BackendID == "" || !t.draftOnly() && r.BackendID != s.Source {
+		return none
+	}
+	return proto.CommandsPreviewParams{BackendID: r.BackendID, Cwd: t.cwd}
+}
+
+// Refresh open lists on route, catalog or cold grant changes, but don't
+// launch a process just because the user browsed projects or models.
+func (m *Model) syncCommandPreview(t *tab) tea.Cmd {
+	if t.actions().Commands || t.creating {
+		return nil
+	}
+	if t.owner.preview.BackendID != "" && t.owner.preview != m.commandPreview(t) {
+		t.retireCommands()
+		m.refreshSlash(t)
+	}
+	if t != m.cur || t.owner.wake != nil || t.commandsLoaded || t.commandsLoading ||
+		(t.comp.kind != '/' || strings.HasPrefix(t.comp.query, pluginPrefix)) && m.findPopup("help") == nil {
+		return nil
+	}
+	v := m.commandPreview(t)
+	if v.BackendID == "" {
+		return nil
+	}
+	t.owner.preview, t.commandsLoading = v, true
+	return m.call(request{method: proto.MethodCommandsPreview, session: t.session, tab: t.id, version: t.owner.commands}, v)
+}
+
 func (m *Model) loadCommands(t *tab) tea.Cmd {
-	if t != m.cur || m.conn == nil || !t.actions().Commands || t.owner.wake != nil || t.commandsLoaded || t.commandsLoading {
+	if !t.actions().Commands {
+		return m.syncCommandPreview(t)
+	}
+	if t != m.cur || m.conn == nil || t.owner.wake != nil || t.commandsLoaded || t.commandsLoading {
 		return nil
 	}
 	t.commandsLoading = true

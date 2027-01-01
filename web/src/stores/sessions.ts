@@ -1,4 +1,4 @@
-import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
+import { computed, nextTick, markRaw, reactive, shallowReactive, watch, watchSyncEffect } from 'vue'
 import { activeHosts, activity, checkInstance, isLiveWork, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 import { timeOf } from '@/lib/working'
 import { once } from '@/lib/once'
@@ -6,7 +6,7 @@ import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput, restoreUnconfirmed } from './submissions'
 import { advances, bindingKey, terminal, routeLabel, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
-import type { DaemonInfo, SessionInfo, SessionSummary, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
+import type { ActionTarget, DaemonInfo, SessionInfo, SessionSummary, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, messageTitle, oneLine, pickTitle, plainLines, trimDir, type TitleSource } from '@/lib/format'
@@ -18,7 +18,7 @@ import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, plug
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, delegatedDraftId, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { attachmentKey, clearDraftImages, forgetSessionImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
+import { attachmentKey, clearDraftImages, editorImages, forgetSessionImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, selectProject, setCwd } from './workspace'
 
@@ -107,6 +107,9 @@ export interface Tab {
   snapshot: Snapshot | null
   /** Per-grant stamps; null until the dropped subscription is replaced. */
   actionVersions?: Partial<Record<keyof SessionActions, number>> | null
+  /** Retire a requested preview even if the same checkout and backend are selected again. */
+  previewKey?: string
+  previewVersion?: number
   /** Composer text. */
   draft: string
   /** Editor text held until the submission is registered for recovery. */
@@ -154,6 +157,7 @@ interface Runtime {
   awaitingOutcome: Set<string>
   receiptReads?: Map<string, { generation: number; promise: Promise<void> }>
   commandOwners?: Map<string, string>
+  wakingCommand?: boolean
 
   /** When the user last left this view (ms); 0 while viewed. */
   leftAt: number
@@ -213,12 +217,16 @@ export function tabProjectCwd(tab: Tab): string {
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
+  if (name === 'commands' && tab?.snapshot?.meta.phase !== 'live') return
+  return ownerGrant(tab, name)
+}
+
+function ownerGrant(tab: Tab | null | undefined, name: keyof SessionActions) {
   const meta = tab?.snapshot?.meta
   if (meta?.actions?.[name] !== true) return
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
       !meta.phase || meta.session !== tab.session || meta.readOnly) return
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
-  if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
   const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase }
   const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
@@ -796,12 +804,34 @@ export function setDraft(id: string, text: string): void {
   }
 }
 
+// Preview only an available route in its actual checkout. A project catalog
+// is never a substitute for the subscribed owner's permission.
+export function commandSource(tab: Tab | null) {
+  if (!tab || connection.state !== 'open') return
+  const grant = ownerGrant(tab, 'commands')
+  if (grant?.params.target.phase === 'live') return grant
+  const meta = tab.snapshot?.meta
+  if (isDraft(tab)) {
+    if (tab.phase !== 'draft' || pinned.value) return
+  } else if (!grant || meta?.phase !== 'cold' || meta.hidden || meta.cwd !== tab.cwd) return
+  const { route } = submissionRoute(tab)
+  if (!tab.cwd || !route?.available || !route.commandPreview || !route.backendId ||
+      (grant && route.backendId !== meta?.source) ||
+      (tab.handoffBackend && tab.handoffBackend !== route.backendId)) return
+  const preview = { backendId: route.backendId, cwd: tab.cwd }
+  const key = JSON.stringify([connection.generation, tab.id, tab.previewVersion, grant?.key, preview])
+  return { key, preview, cold: grant?.params }
+}
+
 /** Help and completion discover commands only on explicit user input. */
 export async function discoverCommands(tab: Tab) {
-  const grant = sessionAction(tab, 'commands')
-  if (!grant || getTab(tab.id) !== tab) return
-  const result = await call(Methods.SessionCommands, grant.params)
-  if (getTab(tab.id) !== tab || sessionAction(tab, 'commands')?.key !== grant.key) return
+  const grant = commandSource(tab)
+  if (!grant || getTab(tab.id) !== tab || (isDraft(tab) && tab.sending)) return
+  if ('preview' in grant) tab.previewKey = grant.key
+  const result = 'preview' in grant
+    ? await call(Methods.CommandsPreview, grant.preview)
+    : await call(Methods.SessionCommands, grant.params)
+  if (getTab(tab.id) !== tab || commandSource(tab)?.key !== grant.key) return
   const list = result?.commands ?? []
   // Remember names (not results) to prevent a stale command draft from
   // silently becoming ordinary prompt text. Plugin aliases have their own guard.
@@ -1141,6 +1171,46 @@ function sendFailed(tab: Tab, text: string, e: unknown, images?: Image[], handof
   }
 }
 
+// Only explicit execution may wake a cold writer. Its targeted request
+// crosses one binding epoch; any other owner or editor change cancels it.
+async function wakeCommand(tab: Tab, params: { session: string; target: ActionTarget }, name: string) {
+  const r = rt(tab)
+  if (r.wakingCommand || activeTab.value !== tab) return
+  r.wakingCommand = true
+  const before = tab.snapshot!.meta
+  const epoch = params.target.bindingEpoch
+  // The new epoch's model directory may not have arrived yet. Check the
+  // route's original inputs, not the presence of that transient cache.
+  const { activeRoute, model } = before
+  // Opening can temporarily withdraw the cold grant. Once live, even
+  // a momentary revocation invalidates this particular execution.
+  const sameOwner = () => {
+    const m = tab.snapshot?.meta
+    if (!m || m.session !== params.session || m.source !== before.source || m.logicalId !== before.logicalId ||
+        m.hidden || m.readOnly || m.cwd !== before.cwd) return false
+    const binding = m.bindingEpoch ?? 0
+    if (m.phase === 'starting') return binding === epoch || binding === epoch + 1
+    if (m.phase === 'cold') return binding === epoch ? !!m.actions?.commands : binding === epoch + 1 && !m.actions?.commands
+    return m.phase === 'live' && binding === epoch + 1 && !!m.actions?.commands &&
+      m.activeRoute === activeRoute && m.model?.id === model?.id && m.model?.provider === model?.provider
+  }
+  let changed = false
+  const stop = watch([sameOwner, activeTab, () => tab.draft, () => tab.staged, () => tab.sending,
+    () => editorImages[tab.id], () => connection.generation], () => { changed = true }, { flush: 'sync' })
+  try {
+    const result = await call(Methods.SessionCommands, params)
+    const grant = sessionAction(tab, 'commands')
+    if (changed || !grant || !sameOwner() || !result.commands?.some(c => c.name === name)) return
+    r.commandOwners?.set(name, grant.key)
+    return grant.key
+  } catch {
+    return
+  } finally {
+    stop()
+    r.wakingCommand = false
+  }
+}
+
 /**
  * send sends the text as a prompt. A draft becomes a session first
  * (session.new → session.subscribe → session.submit, strictly in order).
@@ -1162,11 +1232,6 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tab.snapshot?.meta
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
-  const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
-  const owner = name && rt(tab).commandOwners?.get(name)
-  if (owner && sessionAction(tab, 'commands')?.key !== owner) {
-    return refuse(t('Command unavailable for this session', '该会话当前不支持此命令'))
-  }
   if (tab.receipt && uncertain(tab.receipt) && tab.logicalId && tab.session) {
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
@@ -1180,6 +1245,20 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     if (tab.handoffBackend) return refuse(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
     return refuse(chooseModel())
   }
+  const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
+  let owner = name && rt(tab).commandOwners?.get(name)
+  const draftCommand = owner && isDraft(tab)
+  if (name && owner) {
+    const grant = commandSource(tab)
+    const unavailable = () => refuse(t('Command unavailable for this session', '该会话当前不支持此命令'))
+    if (grant?.key !== owner) return unavailable()
+    if ('preview' in grant) {
+      // Draft input is submitted on the selected route. A cold owner
+      // must instead confirm the name on the replacement live binding.
+      owner = grant.cold ? await wakeCommand(tab, grant.cold, name) : undefined
+      if (grant.cold && (!owner || sessionAction(tab, 'commands')?.key !== owner)) return unavailable()
+    }
+  }
   // Freeze before creation: a catalog refresh must never change this send.
   const settings = { routeId, backendId: route?.backendId, thinking: thinking || undefined, speed }
   const handoff = !!tab.handoff
@@ -1192,7 +1271,13 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     if (!tab.session) rt(tab).creatingImages = images
     updateImages(tab, [])
   }
-  return submitOperation(tab, text, handoff, settings, images, owner)
+  const sent = await submitOperation(tab, text, handoff, settings, images, owner)
+  // Creation can succeed but the first submit be rejected. Refresh the
+  // restored command on the new live owner; never replay the input.
+  if (draftCommand && !sent && tab.draft === text && sessionAction(tab, 'commands')) {
+    void discoverCommands(tab).catch(() => {})
+  }
+  return sent
 }
 
 // Keep recent high-water marks, but never evict a live or uncertain operation.
@@ -1653,6 +1738,14 @@ export function restoreWorkspaceDrafts() {
 
 /** installSessionStore wires events and reconnect handling (idempotent). */
 export const installSessionStore = once(() => {
+  watchSyncEffect(() => {
+    for (const tab of sessions.tabs) {
+      if (!tab.previewKey || tab.previewKey === commandSource(tab)?.key) continue
+      tab.previewKey = undefined
+      tab.previewVersion = ++actionVersion
+    }
+  })
+
   watch([initialLive, () => connection.generation, () => connection.state, () => daemon.historyVersion,
     () => sessions.tabs.filter(tab => tab.logicalId).map(tab => tab.logicalId).join('\0')], (_, __, cleanup) => {
     if (!initialLive.value || !isOpen()) return

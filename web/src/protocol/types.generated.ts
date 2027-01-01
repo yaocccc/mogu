@@ -35,6 +35,7 @@ export const Methods = {
   WorktreesList: 'worktrees.list',
   WorktreesCreate: 'worktrees.create',
   ModelsPreview: 'models.preview',
+  CommandsPreview: 'commands.preview',
   UsagePlans: 'usage.plans',
   UsageUnsubscribe: 'usage.unsubscribe',
   DelegatesList: 'delegates.list',
@@ -594,6 +595,11 @@ export interface ModelsPreviewParams {
   file?: string
 }
 
+export interface CommandsPreviewParams {
+  backendId: string
+  cwd: string
+}
+
 export interface ModelPreview extends ModelInfo {
   levels?: string[]
 }
@@ -873,6 +879,7 @@ export interface ModelRoute {
   thinking?: string[]
   images: boolean
   available: boolean
+  commandPreview?: boolean
 }
 
 export interface SubmitParams {

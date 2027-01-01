@@ -363,6 +363,33 @@ type stagedEvent struct {
 }
 
 func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged []stagedEvent, overtaken *bool, read func(context.Context) (json.RawMessage, error)) (json.RawMessage, []stagedEvent, error) {
+	data, err := startupRPC(ctx, c, events.received, read, func(raw rpc.Event) error {
+		// As in the direct actor, non-UI records can invalidate a read
+		// even when the controller has no display event for them.
+		before := events.activity
+		e, ok, err := events.translateFrame(raw)
+		if overtaken != nil && events.activity != before {
+			*overtaken = true
+		}
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		if len(staged) >= 256 {
+			return errors.New("Pi startup event buffer exhausted")
+		}
+		staged = append(staged, stagedEvent{e, time.Now()})
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, staged, nil
+}
+
+func startupRPC(ctx context.Context, c *rpc.Client, received uint64, read func(context.Context) (json.RawMessage, error), consume func(rpc.Event) error) (json.RawMessage, error) {
 	q, cancel := context.WithCancel(ctx)
 	type result struct {
 		data json.RawMessage
@@ -380,35 +407,22 @@ func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged [
 	// received by the time this read returns before starting the next one.
 	var reply result
 	var through uint64
-	for ready != nil || events.received < through {
+	for ready != nil || received < through {
 		select {
 		case <-q.Done():
-			return nil, nil, q.Err()
+			return nil, q.Err()
 		case reply = <-ready:
 			through = c.EnqueuedEvents()
 			ready = nil
 		case raw, ok := <-c.Events():
 			if !ok {
-				return nil, nil, errors.New("Pi exited during identity check")
+				return nil, errors.New("Pi exited during startup")
 			}
-			// As in the direct actor, non-UI records can invalidate a read
-			// even when the controller has no display event for them.
-			before := events.activity
-			e, ok, err := events.translateFrame(raw)
-			if overtaken != nil && events.activity != before {
-				*overtaken = true
+			received++
+			if err := consume(raw); err != nil {
+				return nil, err
 			}
-			if err != nil {
-				return nil, nil, err
-			}
-			if !ok {
-				continue
-			}
-			if len(staged) >= 256 {
-				return nil, nil, errors.New("Pi startup event buffer exhausted")
-			}
-			staged = append(staged, stagedEvent{e, time.Now()})
 		}
 	}
-	return reply.data, staged, reply.err
+	return reply.data, reply.err
 }

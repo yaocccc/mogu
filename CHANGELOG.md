@@ -7,6 +7,7 @@
 - **[RPC v17](docs/protocol.md) 不向后兼容。** 请同步升级 `mogud`、`mogu`、Web 和第三方客户端（`mogu.rpc.v17`）。
   - **插件：** 移除 `todo.lua` 示例、`mogu.sidebar.register`、`mogu.action`、`plugins.act` 和不提供数据的 `{ snapshot = true }`。升级前请[停用使用旧接口的脚本](docs/plugins.md)；升级不会自动删除脚本或状态数据。命令、只读面板、会话摘要、工具视图和通知仍可用。
   - **协议：** 移除 `daemon.info.pluginSidebar`、`plugins.sidebarChanged`、`DisplayAction.icon`、`DisplayRow.actions` 和卡片顶层的 `PluginCard.spans`。摘要注册改用 `daemon.info.pluginSummaries` 和 `plugins.changed.summaries`；内置额度底栏改用 `daemon.info.quotaFooter` 和 `usage.footerChanged`。
+- 终端和 Web 新草稿选定 Pi 后，输入 `/` 就能补全当前项目的后端命令，不必先发消息。预览会加载项目扩展，但不会创建会话。修复首轮结束后和回复时命令消失的问题。
 - 父会话可按 `operationId` 查单次派发或追加的回执，也可按 `logicalId` 筛选子会话，用 `compact:true` 跳过历史和模型查询。自动回报正文上限从 2048 提至 8192 字节，列表摘要仍限 2048 字节，两者均标明截断。
 - 修复父会话可能向用户正在进行的轮次追加指令的问题。回执用 `action` 区分主派发和追加，追加的 ID 不能用于中断或归档。
 - 终端的 `/summary` 和 Web 的「摘要」面板按首次派发时间从早到晚列出子任务，刷新或状态变化时不再换位。
@@ -22,6 +23,7 @@
 - **[RPC v17](docs/protocol.md#english) is a breaking change.** Upgrade `mogud`, `mogu`, Web, and third-party clients together (`mogu.rpc.v17`).
   - **Plugins:** Removed the `todo.lua` example, `mogu.sidebar.register`, `mogu.action`, `plugins.act`, and the no-data `{ snapshot = true }` option. [Disable scripts that use the old APIs](docs/plugins.md#english) before upgrading. The upgrade does not delete scripts or stored state. Commands, read-only panels, session summaries, tool views, and notifications remain available.
   - **Protocol:** Removed `daemon.info.pluginSidebar`, `plugins.sidebarChanged`, `DisplayAction.icon`, `DisplayRow.actions`, and the top-level `PluginCard.spans`. Summary registrations now use `daemon.info.pluginSummaries` and `plugins.changed.summaries`. The built-in quota footer now uses `daemon.info.quotaFooter` and `usage.footerChanged`.
+- In a new terminal or Web draft, select Pi and type `/` to see project commands before sending a message. The preview loads project extensions without creating a session. Commands also stay available after the first turn and during replies.
 - Parents can look up a dispatch or steer receipt by `operationId`, filter children by `logicalId` and skip history and model lookups with `compact:true`. Automatic report bodies now allow 8192 bytes instead of 2048. List summaries retain the 2048-byte cap. Both indicate truncation.
 - Parents can no longer steer an active user turn. Receipts now distinguish dispatches from steers via `action`. Steer IDs cannot interrupt or archive a child.
 - The terminal’s `/summary` and the Web **Summary** panel keep subtasks in first-dispatch order across refreshes and status changes.

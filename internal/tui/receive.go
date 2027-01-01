@@ -309,7 +309,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}
-	if t.staleAction(r) {
+	if m.staleAction(t, r) {
 		return nil, nil
 	}
 	if r.wake != nil {
@@ -367,7 +367,7 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 		if !staleSubmit {
 			t.sending, t.sendingOp = false, ""
 		}
-	case proto.MethodSessionCommands:
+	case proto.MethodSessionCommands, proto.MethodCommandsPreview:
 		t.commandsLoading = false
 	case proto.MethodSessionOpen:
 		t.opening = false

@@ -158,7 +158,9 @@ def initial_history():
     entry('assistant', [{'type': 'text', 'text': '```text\n' + '\n'.join(f'SCROLL_LINE_{i}' for i in range(40)) + '\n```\n\nPOSTCOMPACTION_MARKER'}], stopReason='stop')
 
 
-if SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 0:
+if '--no-session' in sys.argv:
+    assert '--session' not in sys.argv
+elif SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 0:
     records = [json.loads(line) for line in SESSION_FILE.read_text().splitlines() if line.strip()]
     header, *ENTRIES = records
     SESSION_ID = header['id']
@@ -479,7 +481,8 @@ def context_stats():
 split_start = None
 cleared = []
 CONTROL_PATH.touch()
-log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
+log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'],
+    previewAgent=os.environ.get('PI_CODING_AGENT_DIR') if '--no-session' in sys.argv else None)
 threading.Thread(target=controls, daemon=True).start()
 try:
     for line in sys.stdin:
@@ -608,6 +611,14 @@ try:
                 'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125,
                 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
+            mode = os.getenv('MOGU_TEST_PI_PREVIEW')
+            if mode == 'burst':
+                for _ in range(2048):
+                    emit({'type': 'extension_ui_request', 'method': 'setStatus', 'statusKey': 'init'})
+            elif mode == 'interactive':
+                emit({'type': 'extension_ui_request', 'method': 'confirm', 'id': 'pending'})
+            elif mode == 'timeout':
+                continue
             data = {'commands': [{'name': 'fixture-command', 'source': 'extension'}]}
         elif typ == 'get_available_models':
             if os.getenv('MOGU_TEST_PI_TEXT_ONLY') == '1':

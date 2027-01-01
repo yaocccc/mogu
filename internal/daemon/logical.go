@@ -219,6 +219,9 @@ func (h *handle) setHidden(hidden bool) {
 	if h.hidden && !hidden && h.ownerCapabilities().RequireVerifiedSettings {
 		h.invalidateDelivery()
 	}
+	if hidden {
+		h.routes.acceptedEpoch = 0
+	}
 	h.hidden = hidden
 }
 

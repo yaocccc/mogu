@@ -337,7 +337,11 @@ daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是�
 | `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃、空闲且已发布的写者上压缩上下文。冷会话与未发布草稿会直接返回 `unavailable`，不会启动写者。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出当前会话所属后端实例的模型 |
 | `session.handoff` | `{"session","targetBackend","target"?}` | 为另一个就绪后端实例只读准备脱敏 Markdown 交接草稿（见[交接摘要](#交接摘要)） |
-| `session.commands` | `{"session","target"?}` | agent 提供的斜杠命令 |
+| `session.commands` | `{"session","target"?}` | 当前会话所属 agent 提供的斜杠命令 |
+
+**命令补全**：若选中或默认的可用路由有 `commandPreview: true`，草稿可按需调用 `commands.preview {"backendId","cwd"}`，传入该路由的后端实例 ID 和实际工作目录的绝对路径。它与 `session.commands` 都返回 `{"commands":[{"name","description"?,"source"?}]}`。预览可能启动临时进程并加载项目扩展，但不创建或唤醒会话，也不发送提示词。切换实例、目录、会话绑定或连接后，丢弃旧列表及迟到的响应。预览失败不影响内置和插件命令。
+
+已有会话须有 `meta.actions.commands` 授权。活跃会话用 `session.commands`，回复中也以最新授权为准。冷会话只能在路由与所属实例匹配时用 `commands.preview` 补全；显式执行前用带 `target` 的 `session.commands` 唤醒并重新确认。命令已失效时保留草稿，不自动改发普通消息。
 
 进度通过补丁报告，而不是通过响应。补丁可能先于触发它的请求的响应到达。
 
@@ -690,7 +694,7 @@ mogud 0.2.1 on myhost (protocol 17)
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create`（`branchHead`、`overwriteBranchHead`） |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（Pi 冷读对账、`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
-| [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
+| [主机查询](#其他功能与兼容性) | `models.preview`、[`commands.preview`](#4-操作)、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
 | [会话句柄](#2-获取会话句柄) | `session.new`（`projectCwd`）、`session.open` |
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk`（可选 `view.Item.operationId`） |
@@ -1058,7 +1062,11 @@ Use [`session.submit`](#routed-submissions) for routed input. Offer only actions
 | `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context on an existing live, idle, published writer. Cold sessions and unpublished drafts are rejected as `unavailable` without starting a writer. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. At most one compaction may be active per session; repeated or incompatible concurrent requests return `busy` immediately without queuing. Success is returned only after compaction finishes. |
 | `session.models` | `{"session"}` | List models on the session's owning backend instance |
 | `session.handoff` | `{"session","targetBackend","target"?}` | Prepare a read-only sanitized Markdown handoff draft for another ready backend instance ([Handoff disclosure](#handoff-disclosure)) |
-| `session.commands` | `{"session","target"?}` | Slash commands the agent offers |
+| `session.commands` | `{"session","target"?}` | Slash commands offered by the session's owning agent |
+
+**Command completion:** If the selected or default available route has `commandPreview: true`, a draft can call `commands.preview {"backendId","cwd"}` on demand with the route's backend instance ID and the absolute working directory. Both this method and `session.commands` return `{"commands":[{"name","description"?,"source"?}]}`. A preview may start a temporary process and load project extensions, but does not create or wake a session or send a prompt. Discard old lists and late replies when the instance, directory, binding or connection changes. Preview failures do not affect built-in or plugin commands.
+
+Existing sessions require `meta.actions.commands`. Use `session.commands` on a live session, following the latest grant even during a reply. For cold completion, use `commands.preview` only if the route matches the owner. Before explicit execution, wake and recheck with a targeted `session.commands` request. Keep the draft if the command is no longer available; do not send it as an ordinary message.
 
 Progress is reported through patches, not through the response. Patches can arrive before the response to the request that caused them.
 
@@ -1411,7 +1419,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` (`branchHead`, `overwriteBranchHead`) |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (Pi cold reconciliation, `deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
-| [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
+| [Host queries](#other-features-and-compatibility) | `models.preview`, [`commands.preview`](#4-act), `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |
 | [Session handles](#2-get-a-session-handle) | `session.new` (`projectCwd`), `session.open` |
 | [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` (optional `view.Item.operationId`) |

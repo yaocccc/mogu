@@ -14,6 +14,7 @@ import (
 // routeModels keeps requested turn identity separate from observed native settings.
 type routeModels struct {
 	active, activeThinking string
+	acceptedEpoch          uint64           // display state can outlive the writer that accepted input
 	runModel               proto.ModelRoute // verified before dispatch, independent of picker refreshes
 	catalog                []proto.ModelRoute
 	catalogWriter          *execution.Session

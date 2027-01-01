@@ -87,6 +87,7 @@ type Server struct {
 	fileSlots       chan struct{} // concurrent directory walks and rankings
 	previewSlots    chan struct{} // bounded through the final socket write
 	handoffSlots    chan struct{} // bounded read-only cold/live handoff preparations
+	commandSlots    chan struct{} // bounded sessionless command probes
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
 	delegateStops   map[string]int64 // last explicit stop by logical ID, under mu
@@ -182,6 +183,7 @@ func New(cfg Config) (*Server, error) {
 		pairing:   paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
 		fileSlots: make(chan struct{}, 4), handoffSlots: make(chan struct{}, 4),
+		commandSlots:  make(chan struct{}, 4),
 		deferredSlots: make(chan struct{}, maxDeferredHydrations),
 		rpcSlots:      make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
@@ -861,6 +863,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		}
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse, proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
 		result, err = s.projects(f)
+	case proto.MethodCommandsPreview:
+		s.previewCommands(p, f)
+		return
 	case proto.MethodModelsPreview:
 		s.previewModels(p, f)
 		return
