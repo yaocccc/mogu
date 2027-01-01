@@ -427,10 +427,6 @@ func (h *handle) subscriptionMeta(p *peer) proto.SessionMeta {
 	return h.projectMeta(h.snapshot.Meta, h.metaVisibility(p))
 }
 
-func (h *handle) emitPatch(patch proto.Patch) {
-	h.emitProjectedPatch(patch, false)
-}
-
 func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	h.cancelStaleDeferred(h.snapshot.Revision)
 	var projected bool
