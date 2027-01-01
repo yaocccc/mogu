@@ -43,14 +43,20 @@ describe('Android client', () => {
     const style = document.documentElement.style
     try {
       style.setProperty('--mg-bg', '#fbfbfa')
-      style.setProperty('--mg-surface', '#fff') // Vite shortens #ffffff in production.
+      style.setProperty('--mg-sidebar', '#fff') // Vite shortens #ffffff in production.
       await syncAndroidBars(false)
       await syncAndroidBars(true)
-      style.setProperty('--mg-bg', '#111113')
+      style.setProperty('--mg-bg', '#0d1117')
+      style.setProperty('--mg-sidebar', '#010409')
+      style.setProperty('--mg-surface', '#161b22')
+      await syncAndroidBars(true)
       await syncAndroidBars(false)
-      expect(setBars.mock.calls).toEqual([[{ color: '#fbfbfa' }], [{ color: '#ffffff' }], [{ color: '#111113' }]])
+      expect(setBars.mock.calls).toEqual([
+        [{ color: '#fbfbfa' }], [{ color: '#ffffff' }], [{ color: '#010409' }], [{ color: '#0d1117' }],
+      ])
     } finally {
       style.removeProperty('--mg-bg')
+      style.removeProperty('--mg-sidebar')
       style.removeProperty('--mg-surface')
     }
   })

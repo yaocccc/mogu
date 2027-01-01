@@ -83,7 +83,7 @@
 
 @layer components {
   .mg-sidebar {
-    --mg-panel: var(--mg-surface);
+    --mg-panel: var(--mg-sidebar);
     --mg-line: color-mix(in srgb, var(--mg-fg) 10%, var(--mg-panel));
     --mg-selected: color-mix(in srgb, var(--mg-fg) 9%, var(--mg-panel));
     @apply bg-panel text-fg;
@@ -95,6 +95,12 @@
 
   .mg-sidebar-entry {
     @apply relative flex h-row w-full min-w-0 items-center pl-3 pr-2.5 text-left text-control max-md:h-11;
+  }
+
+  .mg-sidebar-entry[aria-current='page']::before {
+    content: '';
+    @apply absolute left-0 h-4 w-[3px] rounded-full;
+    background: var(--mg-current-mark);
   }
 
   .mg-hold-menu {
@@ -142,9 +148,9 @@
     }
   }
 
-  /* Keep a 40px hit target around the 34px Stop and Send circles. */
+  /* Keep a 40px hit target around the 34px Stop and Send buttons. */
   .mg-control-glass {
-    @apply rounded-full border-[3px] border-transparent bg-clip-padding bg-line/20 backdrop-blur-md;
+    @apply rounded-action border-[3px] border-transparent bg-clip-padding bg-line/20 backdrop-blur-md;
   }
 
   /*
@@ -269,7 +275,7 @@
   .md pre {
     background: var(--mg-code);
     border: 1px solid var(--mg-line);
-    border-radius: 0.5rem;
+    @apply rounded-lg;
     padding: 0.75rem 0.9rem;
     overflow-x: auto;
     font-size: var(--text-mono);

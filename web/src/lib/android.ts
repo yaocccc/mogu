@@ -25,7 +25,7 @@ export async function syncAndroidBars(drawerOpen: boolean) {
   nativeWindow ??= registerPlugin<MoguWindow>('MoguWindow')
   const style = getComputedStyle(document.documentElement)
   // The CSS minifier can shorten #RRGGBB to #RGB; Android only parses the long form.
-  const value = style.getPropertyValue(drawerOpen ? '--mg-surface' : '--mg-bg').trim()
+  const value = style.getPropertyValue(drawerOpen ? '--mg-sidebar' : '--mg-bg').trim()
   const color = value.replace(/^#([\da-f])([\da-f])([\da-f])$/i, '#$1$1$2$2$3$3')
   if (/^#[\da-f]{6}$/i.test(color)) await nativeWindow.setBars({ color })
 }

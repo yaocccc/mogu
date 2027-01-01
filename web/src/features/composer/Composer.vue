@@ -471,8 +471,8 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
       </div>
 
       <div
-        class="rounded-composer border bg-surface p-1.5 shadow-soft transition-colors md:p-2"
-        :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
+        class="rounded-composer border bg-composer p-1.5 shadow-soft transition-colors md:p-2"
+        :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-frame focus-within:border-focus/60']"
         data-testid="composer-box"
         @dragover="onDragOver"
         @dragleave="($event.currentTarget as Node).contains($event.relatedTarget as Node | null) || (dragging = false)"
@@ -500,7 +500,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <IconButton
             :class="controlSize"
             icon="image" :size="narrow ? 14 : 16" :disabled="!canAttach"
-            class="col-start-1 row-start-2 flex items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
+            class="col-start-1 row-start-2 flex items-center justify-center rounded-action text-dim hover:bg-hover hover:text-fg"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
             data-testid="attach" @click="fileInput?.click()"
@@ -536,7 +536,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             <button
               v-if="busy"
               class="flex shrink-0 items-center justify-center transition-colors"
-              :class="[controlSize, narrow ? 'mg-control-glass bg-danger/15 text-danger hover:bg-danger/25' : 'rounded-full bg-fg/85 text-bg hover:bg-fg']"
+              :class="[controlSize, narrow ? 'mg-control-glass bg-danger/15 text-danger hover:bg-danger/25' : 'rounded-action bg-fg/85 text-bg hover:bg-fg']"
               data-testid="stop"
               :title="t('Stop the run (Esc)', '中止运行（Esc）')"
               :aria-label="t('Stop the run', '中止运行')"
@@ -549,7 +549,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
               :class="[
                 controlSize,
                 narrow ? 'mg-control-glass bg-accent/90 text-on-accent enabled:hover:bg-accent disabled:bg-accent/25 disabled:text-accent disabled:opacity-85'
-                  : ['rounded-full hover:opacity-90', tab?.sending ? 'bg-accent-soft' : 'bg-accent text-on-accent'],
+                  : ['rounded-action hover:opacity-90', tab?.sending ? 'bg-accent-soft' : 'bg-accent text-on-accent'],
               ]"
               :disabled="!canSend"
               :title="sendTitle"

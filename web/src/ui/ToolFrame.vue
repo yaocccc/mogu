@@ -41,7 +41,7 @@ function activate() {
 <template>
   <div
     class="overflow-hidden"
-    :class="!grouped && ['rounded-tool border bg-surface', status === 'error' ? 'border-danger/50' : 'border-line']"
+    :class="!grouped && ['rounded-tool border bg-tile', status === 'error' ? 'border-danger/50' : 'border-frame']"
     :data-tool="name"
     :data-status="status"
     :data-open="open === undefined ? undefined : String(open)"

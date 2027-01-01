@@ -52,7 +52,7 @@ describe('long tool groups', () => {
     items[0] = { ...items[0], error: true }
     items[2] = { ...items[2], running: true, hasResult: false }
     const g = group(items)
-    expect(g.get('[data-testid="tool-group"]').classes()).toContain('border-line')
+    expect(g.get('[data-testid="tool-group"]').classes()).toEqual(expect.arrayContaining(['border', 'border-frame', 'bg-tile']))
     expect(g.get('[data-testid="tool-group-toggle"]').attributes('data-failed')).toBe('true')
     await g.get('[data-testid="tool-group-toggle"]').trigger('click')
     const ids = () => g.findAll('[data-stub]').map((s) => s.attributes('data-stub'))
