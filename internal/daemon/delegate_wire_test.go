@@ -33,6 +33,10 @@ func delegateTools(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
 func TestDelegateToolGuidance(t *testing.T) {
 	e := newDelegateControl(t, false)
 	tools := delegateTools(t, e.client)
+	archive := tools["archive_subagent"].Description
+	for _, guidance := range []string{"reuse by default", "overall request is complete", "sure no follow-up is needed"} {
+		require.That(t, strings.Contains(archive, guidance), archive)
+	}
 	for _, name := range []string{"send_message", "list_subagents", "interrupt_subagent", "archive_subagent"} {
 		var schema struct {
 			Properties map[string]struct{ Type, Description string }
