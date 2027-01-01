@@ -368,6 +368,67 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 	}
 }
 
+func TestSidebarArchivedParentLeavesLive(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Private", File: "/owner"}
+	m.recent = []proto.SessionSummary{owner}
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting, Hidden: true}
+	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Hidden: true}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
+	// Losing the parent's writer is not a restore. Both its cached summary
+	// and the previous page can still contain its name and actions.
+	drain(t, m, m.acceptLive([]proto.SessionInfo{child}))
+	rows := m.sidebarSessions()
+	if len(rows) != 1 || !rows[0].hidden || rows[0].activity.WaitingChild != "child" || rows[0].entry.sum.File != "" {
+		t.Fatalf("old page revived an archived parent: %+v", rows)
+	}
+	mustContain(t, m, "Subtask waiting")
+	mustNotContain(t, m, "Private")
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+	d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child}}, nil))
+	clickAt(t, m, 3, historyY(m, "owner"))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "child" {
+		t.Fatal(opened)
+	}
+	nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+	drain(t, m, m.acceptLive(nil))
+	if got := sessionNames(m); len(got) != 0 {
+		t.Fatal("old page survived task completion", got)
+	}
+	// An ordinary fresh page can confirm a peer restore without a writer.
+	m.mergeRecent(nil, request{}, proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}})
+	if got := sessionNames(m); !slices.Equal(got, []string{"Private"}) {
+		t.Fatal("restore lost", got)
+	}
+	noQueuedRequest(t, d)
+}
+
+func TestSidebarArchivedParentReconnect(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		m, d := wideFixture(t)
+		m.setLanguage("en")
+		child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+		parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Hidden: true}
+		m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private"}}
+		drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
+		if retired {
+			drain(t, m, m.acceptLive([]proto.SessionInfo{child}))
+		}
+		m.dropConnection()
+		d.on(proto.MethodSessionsLive, fixedReply(proto.SessionsLive{Sessions: []proto.SessionInfo{child}}, nil))
+		c, info, err := m.dial(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		drain(t, m, m.retried(retryMsg{gen: m.generation, c: c, info: info}))
+		if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting"}) {
+			t.Errorf("retired before reconnect=%t: stale parent after reconnect: %v", retired, got)
+		}
+	}
+}
+
 func TestSidebarArchivedTooltipRefresh(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
@@ -453,9 +514,20 @@ func TestSidebarChildWatch(t *testing.T) {
 	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].activity.WaitingChild != "child" || rows[1].activity.Active() {
 		t.Fatalf("archived request lost or wrong owner: %+v", rows)
 	}
+	m.updateParked(s, s.info, []proto.SessionInfo{child})
+	rows = m.sidebarSessions()
+	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].activity.WaitingChild != "child" ||
+		rows[0].row.Name == "Remote" || rows[1].row.Name != "Local" {
+		t.Fatalf("stale watch title or cross-host hide: %+v", rows)
+	}
 	m.updateParked(s, s.info, nil)
 	if got := sessionNames(m); !slices.Equal(got, []string{"Local"}) || len(s.tabs) != 0 {
 		t.Fatal(got)
+	}
+	parent.Hidden, parent.Title = false, "Restored"
+	m.updateParked(s, s.info, []proto.SessionInfo{parent, child})
+	if got := sessionNames(m); !slices.Equal(got, []string{"Restored", "Local"}) {
+		t.Fatal("visible watch update did not restore the parent", got)
 	}
 }
 

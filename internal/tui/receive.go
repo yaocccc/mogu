@@ -382,10 +382,10 @@ func sameSidebarHistory(a, b []proto.SessionInfo) bool {
 	})
 }
 
-// An ordinary sessions.list row supersedes an optimistic local hide.
-func (m *Model) listedVisible(rows []proto.SessionSummary) {
+// An ordinary sessions.list row supersedes a cached hide on this host.
+func (s *daemonScope) listedVisible(rows []proto.SessionSummary) {
 	for _, row := range rows {
-		delete(m.hidden, row.LogicalID)
+		delete(s.hidden, row.LogicalID)
 	}
 }
 

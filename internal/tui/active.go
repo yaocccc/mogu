@@ -103,17 +103,34 @@ func completeTitleList(list proto.SessionsListResult) bool {
 	return list.Sessions != nil && list.Total == len(list.Sessions) && list.Next == ""
 }
 
+// A live writer can disappear before the sidebar's cached page or parent
+// summary is replaced. Keep the hide until a fresh list or live row wins.
+func (s *daemonScope) hideUntilListed(id string) {
+	if s.hidden == nil {
+		s.hidden = make(map[string]bool)
+	}
+	s.hidden[id] = true
+}
+
 // A parent can be off-page and have no open handle. Keep its list
 // metadata only for the lifetime of the child's activity, never as a tab.
 func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	s.running = live
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
+		delete(s.hidden, r.LogicalID)
 		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
 			parents[id] = s.parents[id]
 		}
 	}
 	if len(parents) > 0 {
+		// A parent's title can outlive its writer. Its visibility must
+		// survive with it, even when the next snapshot has only children.
+		for _, r := range live {
+			if _, parent := parents[r.LogicalID]; parent && r.Hidden {
+				s.hideUntilListed(r.LogicalID)
+			}
+		}
 		for _, h := range s.recent {
 			if _, ok := parents[h.LogicalID]; ok {
 				parents[h.LogicalID] = h
@@ -144,9 +161,6 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	first := !m.openedLive
 	var cmds []tea.Cmd
 	m.updateSideChoices(func() {
-		for _, r := range live {
-			delete(m.hidden, r.LogicalID)
-		}
 		if m.setLive(live) && m.conn != nil {
 			cmds = append(cmds, m.requestTitles(m.missingParents()))
 		}

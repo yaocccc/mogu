@@ -181,7 +181,15 @@ func (m *Model) dropConnection() {
 	m.generation++
 	m.meterTickPending = false
 	m.afterConnect = nil
+	// Drop connection-local hides, but not the mask of a cached parent.
+	// Its child can still be waiting when we reconnect without the writer.
+	hidden := m.hidden
 	m.hidden = nil
+	for id := range m.parents {
+		if hidden[id] {
+			m.hideUntilListed(id)
+		}
+	}
 	m.dropModals(func(p *popup) bool { return true })
 	if m.form != nil {
 		m.form.busy = false

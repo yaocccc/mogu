@@ -102,11 +102,8 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		return m.refreshRenamedCard(r.logicalID), nil
 	case proto.MethodSessionsHide:
 		m.dropSummary(r.logicalID)
-		if m.hidden == nil {
-			m.hidden = map[string]bool{}
-		}
 		if !slices.ContainsFunc(m.running, func(s proto.SessionInfo) bool { return s.LogicalID == r.logicalID && s.Hidden }) {
-			m.hidden[r.logicalID] = true
+			m.hideUntilListed(r.logicalID)
 		}
 		var close tea.Cmd
 		if t != nil && t.logicalID == r.logicalID {
