@@ -76,6 +76,11 @@ const reuseSubagentDescription = "Reuse a non-archived direct subagent by logica
 	"Do not edit or reassign an active writer's files. Respect pauses and pending approvals. " +
 	"Starts a turn or steers your active dispatch if supported; user turns return writer_busy. A steer is not a new dispatch. Do not resend on uncertain delivery."
 
+const archiveSubagentDescription = "Keep subagents available for reuse by default, even after a subtask or review finishes. " +
+	"Consider archiving a settled direct subagent only when the user's overall request is complete and you are sure no follow-up is needed. " +
+	"First verify and integrate the result. Use its logicalId and latest primary operationId. Never archive by age or idle status alone. " +
+	"History and worktree remain; only the user can restore it for reuse."
+
 // The writer grant, not arguments or MCP metadata, identifies the caller.
 // Capture the role before opening the writer, including for a private draft.
 func (h *handle) bindWriterTools(req *driver.OpenRequest) {
@@ -161,7 +166,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		agentTool("interrupt_subagent", "Interrupt only the current dispatch using its logicalId and operationId. A request does not prove the writer has stopped.", nil, func(ctx context.Context, in agentDispatch) (any, error) {
 			return s.interruptSubagent(ctx, id, in)
 		}),
-		agentTool("archive_subagent", "First verify and integrate the result. Archive a settled direct subagent only if no follow-up is needed. Use its logicalId and latest primary operationId. Never archive by age or idle status alone. History and worktree remain; only the user can restore it for reuse.", nil, func(ctx context.Context, in agentDispatch) (any, error) {
+		agentTool("archive_subagent", archiveSubagentDescription, nil, func(ctx context.Context, in agentDispatch) (any, error) {
 			return s.archiveSubagent(ctx, id, in)
 		}),
 	)
