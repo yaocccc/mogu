@@ -38,13 +38,13 @@ func TestSidebarProjectDraft(t *testing.T) {
 	m.sideFocus = true
 	g := m.sidebarGroups()[0]
 	drain(t, m, m.sidebarProjectDraft(g))
-	require.That(t, m.cur == x && x.unlisted() && !m.sideFocus && x.cwd == g.root && x.projectCwd == "" && m.sidebarGroups()[0].expanded)
+	require.That(t, m.cur == x && x.unlisted() && !m.sideFocus && x.cwd == g.Root && x.projectCwd == "" && m.sidebarGroups()[0].Expanded)
 	require.That(t, x.editor.Value() == "keep [image1]" && x.editor.Area.Column() == 2 && len(x.images) == 1 && x.images[0] == imgA && x.freeDraft())
 	calls := methods(d)
 	require.That(t, !slices.Contains(calls, proto.MethodSessionNew) && !slices.Contains(calls, proto.MethodSessionOpen), calls)
 	x.sending = true
 	drain(t, m, m.sidebarProjectDraft(m.sidebarGroups()[1]))
-	require.That(t, m.cur != x && m.cur.freeDraft() && m.cur.cwd == "/other" && x.cwd == g.root && x.sending)
+	require.That(t, m.cur != x && m.cur.freeDraft() && m.cur.cwd == "/other" && x.cwd == g.Root && x.sending)
 }
 
 func TestSidebarProjectParkedWorkspace(t *testing.T) {
@@ -179,7 +179,7 @@ func TestSidebarProjectManagement(t *testing.T) {
 	m.projects = []proto.Project{{Name: "One", Cwd: "/a"}, {Name: "Alias", Cwd: "/a/"}}
 	projectDaemon(d, m.projects)
 	g := m.sidebarGroups()[0]
-	g.name = "Alias"
+	g.Name = "Alias"
 	drain(t, m, m.sidebarProjectActions(g))
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.picker == nil && m.form != nil && m.form.rename != nil && *m.form.rename == refOf(m.projects[1]))

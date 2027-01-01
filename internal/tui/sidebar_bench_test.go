@@ -14,7 +14,7 @@ func BenchmarkSidebarChoices(b *testing.B) {
 			m := &Model{}
 			m.projects = []proto.Project{{Cwd: "/project"}}
 			m.opts.SidebarByProject = mode == "project"
-			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 			for j := range 40 {
 				id := itoa(j)
 				h := proto.SessionSummary{LogicalID: id, Cwd: "/project", Title: "Session " + id, Modified: int64(50 - j)}

@@ -415,9 +415,9 @@ func TestSidebarChildOffPage(t *testing.T) {
 		t.Fatal("missing off-page owner", rows)
 	}
 	m.opts.SidebarByProject = true
-	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 	drain(t, m, m.acceptLive(live[:1]))
-	if rows := m.sidebarSessions(); len(rows) != 2 || rows[1].row.Name != "Parent" || rows[1].row.Status != "working" || rows[1].group.root != "/a" {
+	if rows := m.sidebarSessions(); len(rows) != 2 || rows[1].row.Name != "Parent" || rows[1].row.Status != "working" || rows[1].group.Root != "/a" {
 		t.Fatal("wrong project after waiting cleared", rows)
 	}
 	m.recent = append(m.recent, owner)
@@ -491,7 +491,7 @@ func TestUnifiedSidebarProjectAlignment(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}}
 	m.opts.SidebarByProject = true
-	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 	m.recent = []proto.SessionSummary{{LogicalID: "a", Title: "Saved", Cwd: "/a"}}
 	m.sideFocus, m.choice = true, sideList+1
 	screen(m)
@@ -545,7 +545,7 @@ func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 		m.recent = []proto.SessionSummary{{LogicalID: "id", Title: "Saved", ProjectCwd: "/a", Cwd: "/b"}}
 		m.running = []proto.SessionInfo{{LogicalID: "id", Session: "live", ProjectCwd: "/b", Cwd: "/b", Status: proto.StatusWorking}}
 		groups := m.sidebarGroups()
-		m.opts.ExpandedProjects = []string{groups[0].key, groups[1].key}
+		m.opts.ExpandedProjects = []string{groups[0].Key, groups[1].Key}
 		screen(m)
 		_, choices, l := m.sidebarLayout(m.height)
 		if items := m.sidebarSessions(); len(items) != 1 || items[0].row.Status != "working" || choices.items[2].entry.sum.LogicalID != "id" {
@@ -603,7 +603,7 @@ func TestSidebarRefreshTargets(t *testing.T) {
 		m, d := wideFixture(t)
 		m.projects = []proto.Project{{Cwd: "/closed"}, {Cwd: "/project"}}
 		m.opts.SidebarByProject = true
-		m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].key}
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].Key}
 		m.recent = []proto.SessionSummary{
 			{LogicalID: "hidden", Title: "Collapsed", Cwd: "/closed", LastUserAt: 50},
 			{LogicalID: "a", Title: "Alpha", Cwd: "/project", LastUserAt: 20},
@@ -676,10 +676,10 @@ func TestUnifiedSidebarGroupPagingAndControls(t *testing.T) {
 	projectDaemon(d, m.projects)
 	m.opts.SidebarByProject = true
 	for _, g := range m.sidebarGroups()[:2] {
-		m.opts.ExpandedProjects = append(m.opts.ExpandedProjects, g.key)
+		m.opts.ExpandedProjects = append(m.opts.ExpandedProjects, g.Key)
 		for n := range 7 {
-			id := g.name + itoa(n)
-			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Title: "Topic " + id, Cwd: g.root})
+			id := g.Name + itoa(n)
+			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Title: "Topic " + id, Cwd: g.Root})
 		}
 	}
 	screen(m)
@@ -737,7 +737,7 @@ func TestUnifiedSidebarLastUserOrder(t *testing.T) {
 		m, _ := wideFixture(t)
 		m.projects = []proto.Project{{Cwd: "/a"}}
 		m.opts.SidebarByProject = project
-		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 		m.recent = []proto.SessionSummary{
 			{LogicalID: "b", Cwd: "/a", LastUserAt: 20, Modified: 90},
 			{LogicalID: "a", Cwd: "/a", LastUserAt: 20, Modified: 1, ParentLogicalID: "b"},
@@ -901,7 +901,7 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 			m, _ := wideFixture(t)
 			m.projects = []proto.Project{{Cwd: "/a"}}
 			m.opts.SidebarByProject = project
-			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 			past := time.Now().Add(-time.Minute).UnixMilli()
 			m.recent = []proto.SessionSummary{
 				{LogicalID: "sent", Cwd: "/a", LastUserAt: past, Modified: past},
@@ -984,7 +984,7 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 			m, _ := wideFixture(t)
 			m.projects = []proto.Project{{Cwd: "/a"}}
 			m.opts.SidebarByProject = project
-			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 			m.mergeRecent(nil, request{}, proto.SessionsListResult{
 				Sessions: []proto.SessionSummary{
 					{LogicalID: "del", Cwd: "/a", Title: "Delete me", LastUserAt: 30, Modified: 30},
@@ -1040,7 +1040,7 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		m, _ := wideFixture(t)
 		m.projects = []proto.Project{{Cwd: "/a"}}
 		m.opts.SidebarByProject = true
-		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 		m.recent = []proto.SessionSummary{
 			{LogicalID: "newer", Cwd: "/a", LastUserAt: 30, Modified: 30},
 			{LogicalID: "old-confirmed", Cwd: "/a", LastUserAt: 10, Modified: 10},

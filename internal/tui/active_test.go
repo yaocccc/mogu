@@ -239,7 +239,7 @@ func TestActiveOffPageIdleRenameRefresh(t *testing.T) {
 	// Project-group pages also hydrate off-page idle cards without extra queries.
 	m.projects = []proto.Project{{Name: "Other", Cwd: "/other"}}
 	m.groupPager(m.sidebarGroups()[0])
-	m.mergeRecent(nil, request{group: m.sidebarGroups()[0].key}, proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{
+	m.mergeRecent(nil, request{group: m.sidebarGroups()[0].Key}, proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{
 		{LogicalID: "other", Cwd: "/other", IndexName: "Renamed in group", Title: "Renamed in group"},
 	}})
 	require.That(t, slices.Equal(sessionNames(m), []string{"Local", "Renamed away", "Renamed in group"}), sessionNames(m))

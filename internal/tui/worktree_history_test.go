@@ -25,7 +25,7 @@ func TestWorktreeSidebarLabels(t *testing.T) {
 	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", Title: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
 	m.summaries = []*tab{{session: "live", summary: &proto.SessionInfo{Status: proto.StatusWorking, Title: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
-	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].Key}
 	for _, grouped := range []bool{false, true} {
 		m.opts.SidebarByProject = grouped
 		ctx, choices := m.sidebarContext(40)
@@ -68,7 +68,7 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 
 	m.recent = []proto.SessionSummary{{LogicalID: "orphan", Title: "Unassigned", Cwd: "/unknown"}}
 	m.opts.SidebarByProject = true
-	m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].key} // No project
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].Key} // No project
 	rows = sessionLines(m)
 	require.That(t, len(rows) == 2 && rows[0].Name == "Unassigned" && rows[1].Name == "Parked", rows)
 	require.That(t, rows[0].Project == "" && rows[1].Project == "", rows)

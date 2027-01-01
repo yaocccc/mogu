@@ -22,7 +22,7 @@ type sideItem struct {
 	listed, hidden bool
 	activity       sidebar.Activity
 	liveOrder      int
-	group          sidebarGroup
+	group          sidebar.Group
 	section        string
 	preview        bool
 }
@@ -295,8 +295,8 @@ func (i *sideItem) order() sidebar.Order {
 	return key
 }
 
-func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
-	p := ws.pager(g.key)
+func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebar.Group) {
+	p := ws.pager(g.Key)
 	ordinary, hidden := 0, false
 	for _, i := range rows {
 		i.group = g
@@ -356,11 +356,11 @@ func (m *Model) sideChoices() sideChoices {
 		// Bind all published rows before assigning extra work. A checkout
 		// may itself be a project, but its indexed owner still wins.
 		for _, g := range groups {
-			if !g.expanded && g.root != "" {
+			if !g.Expanded && g.Root != "" {
 				continue
 			}
-			_, history := m.groupRecent(g)
-			byRoot[g.root] = m.sideHistory(live, history, names[ws.key])
+			_, history := ws.groupRecent(g)
+			byRoot[g.Root] = m.sideHistory(live, history, names[ws.key])
 		}
 		// A collapsed owner's history is not paged, but its recorded
 		// membership still takes precedence over an active checkout.
@@ -372,22 +372,22 @@ func (m *Model) sideChoices() sideChoices {
 			}
 		}
 		for _, i := range m.sideExtras(live, names[ws.key]) {
-			root := ws.groupRoot(i.entry.sum)
+			root := sidebar.GroupRoot(ws.projects, i.entry.sum)
 			byRoot[root] = append(byRoot[root], i)
 		}
 		for _, g := range groups {
-			p := ws.groupPages[g.key]
-			rows := byRoot[g.root]
-			if g.root == "" && len(rows) == 0 && ws.recentPages.next == "" && p.next == "" && !p.busy && !p.expanded {
+			p := ws.groupPages[g.Key]
+			rows := byRoot[g.Root]
+			if g.Root == "" && len(rows) == 0 && ws.recentPages.next == "" && p.next == "" && !p.busy && !p.expanded {
 				continue
 			}
 
-			row := render.SessionRow{Kind: "project", Name: cmp.Or(g.name, baseName(g.root)), Expanded: g.expanded, Actions: g.root != "", Add: g.root != ""}
-			if !g.expanded && slices.ContainsFunc(rows, func(i sideItem) bool { return i.activity.WaitingChild != "" }) {
+			row := render.SessionRow{Kind: "project", Name: cmp.Or(g.Name, baseName(g.Root)), Expanded: g.Expanded, Actions: g.Root != "", Add: g.Root != ""}
+			if !g.Expanded && slices.ContainsFunc(rows, func(i sideItem) bool { return i.activity.WaitingChild != "" }) {
 				row.Name = "● " + row.Name
 			}
 			s.items = append(s.items, sideItem{group: g, row: row})
-			if g.expanded {
+			if g.Expanded {
 				sidebar.Sort(rows, (*sideItem).order)
 				s.list(rows, ws, g)
 			}
@@ -431,7 +431,7 @@ func (m *Model) sideChoices() sideChoices {
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
 		sidebar.Sort(idle, (*sideItem).order)
-		s.list(idle, ws, sidebarGroup{})
+		s.list(idle, ws, sidebar.Group{})
 		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})
 		}

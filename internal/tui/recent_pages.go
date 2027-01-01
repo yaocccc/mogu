@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 // The foreground and a parked workspace each own their own cursor chain.
@@ -326,7 +327,7 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 	})
 	m.choice = min(m.choice, m.sideChoices().last())
 	if appending && p.skip > 0 && !slices.ContainsFunc(l.Sessions, func(row proto.SessionSummary) bool {
-		return scope.groupRoot(row) == p.root
+		return sidebar.GroupRoot(scope.projects, row) == p.root
 	}) {
 		p.skip--
 		p.more = true

@@ -1,48 +1,18 @@
 package tui
 
 import (
-	"cmp"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
-type sidebarGroup struct {
-	key, name, root string
-	expanded        bool
-}
-
-func (m *Model) sidebarGroups() []sidebarGroup {
+func (m *Model) sidebarGroups() []sidebar.Group {
 	s := m.sidebarScope()
-	seen := make(map[string]bool)
-	var groups []sidebarGroup
-	add := func(name, root string) {
-		key := s.key + "\x00" + root
-		groups = append(groups, sidebarGroup{key, name, root, slices.Contains(m.opts.ExpandedProjects, key)})
-	}
-	for _, project := range s.projects {
-		root := filepath.Clean(project.Cwd)
-		if filepath.IsAbs(root) && !seen[root] {
-			seen[root] = true
-			add(project.Name, root)
-		}
-	}
-	add(m.tr("No project", "无项目"), "")
-	return groups
-}
-
-// A recorded owner wins even when its checkout is itself a saved root.
-// Without one, only an exact registered directory counts, never an ancestor.
-func (s *daemonScope) groupRoot(row proto.SessionSummary) string {
-	dir := cmp.Or(row.ProjectCwd, row.Cwd)
-	if filepath.IsAbs(dir) && findProject(s.projects, proto.ProjectRef{Cwd: dir}, true) >= 0 {
-		return filepath.Clean(dir)
-	}
-	return ""
+	return sidebar.Groups(s.key, s.projects, m.opts.ExpandedProjects, m.tr("No project", "无项目"))
 }
 
 func (m *Model) saveExpandedProjects() {
@@ -72,17 +42,17 @@ func (m *Model) projectsChanged(s *daemonScope) tea.Cmd {
 	return nil
 }
 
-func (m *Model) toggleSidebarGroup(g sidebarGroup) tea.Cmd {
+func (m *Model) toggleSidebarGroup(g sidebar.Group) tea.Cmd {
 	s := m.sidebarScope()
-	if g.key != s.key+"\x00"+g.root || g.root != "" && findProject(s.projects, proto.ProjectRef{Cwd: g.root}, true) < 0 {
+	if !g.BelongsTo(s.key) || g.Root != "" && findProject(s.projects, proto.ProjectRef{Cwd: g.Root}, true) < 0 {
 		return nil
 	}
 	keys := m.opts.ExpandedProjects
-	if i := slices.Index(keys, g.key); i >= 0 {
+	if i := slices.Index(keys, g.Key); i >= 0 {
 		m.opts.ExpandedProjects = slices.Delete(keys, i, i+1)
-		delete(s.groupPages, g.key)
+		delete(s.groupPages, g.Key)
 	} else {
-		m.opts.ExpandedProjects = append(keys, g.key)
+		m.opts.ExpandedProjects = append(keys, g.Key)
 	}
 	m.saveExpandedProjects()
 	return m.startGroups(false)
@@ -106,14 +76,14 @@ func (m *Model) setSidebarByProject(byProject bool) tea.Cmd {
 	return m.startGroups(false)
 }
 
-func (s *daemonScope) groupPager(g sidebarGroup) *recentPager {
+func (s *daemonScope) groupPager(g sidebar.Group) *recentPager {
 	if s.groupPages == nil {
 		s.groupPages = make(map[string]*recentPager)
 	}
-	if s.groupPages[g.key] == nil {
-		s.groupPages[g.key] = &recentPager{root: g.root}
+	if s.groupPages[g.Key] == nil {
+		s.groupPages[g.Key] = &recentPager{root: g.Root}
 	}
-	return s.groupPages[g.key]
+	return s.groupPages[g.Key]
 }
 
 // Borrow the loaded workspace prefix without sharing mutable rows or cursor
@@ -143,13 +113,13 @@ func (m *Model) startGroups(refreshed bool) tea.Cmd {
 	complete := loaded && s.recentPages.next == ""
 	var cmds []tea.Cmd
 	for _, g := range m.sidebarGroups() {
-		if !g.expanded {
+		if !g.Expanded {
 			continue
 		}
 		p := s.groupPager(g)
-		if g.root != "" {
+		if g.Root != "" {
 			if !complete && !p.busy && len(p.pages) == 0 {
-				cmds = append(cmds, m.loadRecent(m.workspace, g.key, ""))
+				cmds = append(cmds, m.loadRecent(m.workspace, g.Key, ""))
 			}
 			continue
 		}
@@ -159,15 +129,14 @@ func (m *Model) startGroups(refreshed bool) tea.Cmd {
 		next := p.next
 		s.seedUnassigned(p)
 		p.more = p.more && next == p.next
-		cmds = append(cmds, m.resumeRecent(m.workspace, g.key, len(s.recentPages.pages)))
+		cmds = append(cmds, m.resumeRecent(m.workspace, g.Key, len(s.recentPages.pages)))
 	}
 	return tea.Batch(cmds...)
 }
 
 // Cursor positions refer to the original rows, not the visible group subset.
-func (m *Model) groupRecent(g sidebarGroup) (*recentPager, []proto.SessionSummary) {
-	s := m.sidebarScope()
-	if g.key != s.key+"\x00"+g.root {
+func (s *daemonScope) groupRecent(g sidebar.Group) (*recentPager, []proto.SessionSummary) {
+	if !g.BelongsTo(s.key) {
 		return &recentPager{}, nil
 	}
 	p := s.groupPager(g)
@@ -177,7 +146,7 @@ func (m *Model) groupRecent(g sidebarGroup) (*recentPager, []proto.SessionSummar
 	}
 	var out []proto.SessionSummary
 	for _, row := range source.visibleRows(rows) {
-		if s.groupRoot(row) == g.root {
+		if sidebar.GroupRoot(s.projects, row) == g.Root {
 			out = append(out, row)
 		}
 	}
@@ -189,26 +158,26 @@ func (s *daemonScope) pagerBusy(p *recentPager) bool {
 	return p.busy || p.root == "" && s.recentPages.busy
 }
 
-func (m *Model) moreGroup(g sidebarGroup) tea.Cmd {
+func (m *Model) moreGroup(g sidebar.Group) tea.Cmd {
 	s := m.sidebarScope()
-	p := s.groupPages[g.key]
+	p := s.groupPages[g.Key]
 	if p == nil || s.pagerBusy(p) || p.next == "" || p.waitingStart() >= 0 {
 		return nil
 	}
 	// An explicit click may skip at most five empty filtered pages in total.
 	p.skip = 4
-	return m.loadRecent(m.workspace, g.key, p.next)
+	return m.loadRecent(m.workspace, g.Key, p.next)
 }
 
-func (m *Model) lessGroup(g sidebarGroup) {
+func (m *Model) lessGroup(g sidebar.Group) {
 	s := m.sidebarScope()
-	p := s.groupPages[g.key]
+	p := s.groupPages[g.Key]
 	if p == nil || p.busy || p.waitingStart() >= 0 {
 		return
 	}
 	p.expanded = false
 	n := 1
-	if g.root == "" {
+	if g.Root == "" {
 		n = len(s.recentPages.pages)
 	}
 	if len(p.pages) > n {

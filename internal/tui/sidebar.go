@@ -90,7 +90,7 @@ func (i sideItem) same(j sideItem) bool {
 		return false
 	}
 	if i.row.Kind != "" {
-		return i.section == j.section && i.group.key == j.group.key
+		return i.section == j.section && i.group.Key == j.group.Key
 	}
 	if i.scope.key != j.scope.key {
 		return false
@@ -119,7 +119,7 @@ func (m *Model) restoreSideFocus() func() {
 	return func() {
 		after := m.sideChoices()
 		// Keep the first newly revealed row under the paging control.
-		if item.row.Kind == "pager" && len(after.items) > len(before.items) && after.items[n].listed && after.items[n].group.key == item.group.key {
+		if item.row.Kind == "pager" && len(after.items) > len(before.items) && after.items[n].listed && after.items[n].group.Key == item.group.Key {
 			m.choice = sideList + n
 			return
 		}
@@ -145,7 +145,7 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 	}
 	p, rows := m.sidebarRecent()
 	g := item.group
-	if g.key != "" {
+	if g.Key != "" {
 		p = m.sidebarScope().groupPager(g)
 	}
 	if action == "more" {
@@ -153,12 +153,12 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 		if item.preview {
 			return nil
 		}
-		if g.key != "" {
+		if g.Key != "" {
 			return m.moreGroup(g)
 		}
 		return m.moreRecent()
 	}
-	if g.key != "" {
+	if g.Key != "" {
 		m.lessGroup(g)
 	} else {
 		p.expanded = false
@@ -171,9 +171,9 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 	}
 	items := m.sideChoices().items
 	for n, i := range items {
-		if g.key != "" && i.group.key == g.key || g.key == "" && i.section == "idle" {
+		if g.Key != "" && i.group.Key == g.Key || g.Key == "" && i.section == "idle" {
 			m.choice = sideList + n
-			if g.key == "" && n+1 < len(items) {
+			if g.Key == "" && n+1 < len(items) {
 				m.choice++
 			}
 			break
@@ -645,7 +645,7 @@ func (m *Model) sidebarView(w, h int) []string {
 	if d := m.picker; d != nil && d.actionsOnly {
 		root := filepath.Clean(m.projects[d.more].Cwd)
 		n := slices.IndexFunc(choices.items, func(i sideItem) bool {
-			return i.row.Kind == "project" && i.group.root == root
+			return i.row.Kind == "project" && i.group.Root == root
 		})
 		m.lay.sideMenuRow = layout.HistoryStart + n - layout.HistoryOffset
 		if n >= layout.HistoryOffset && n < layout.HistoryOffset+layout.HistoryCount {

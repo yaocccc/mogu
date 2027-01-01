@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 const sidebarGroupingTag = "sidebarGrouping"
@@ -62,14 +63,14 @@ func (m *Model) addSidebarProject() tea.Cmd {
 }
 
 // Resolve again after a workspace switch: the saved list may have reordered.
-func (m *Model) sidebarProjectIndex(g sidebarGroup) int {
-	if g.root == "" || g.key != m.daemonKey()+"\x00"+g.root {
+func (m *Model) sidebarProjectIndex(g sidebar.Group) int {
+	if g.Root == "" || !g.BelongsTo(m.daemonKey()) {
 		return -1
 	}
-	return m.findProject(proto.ProjectRef{Name: g.name, Cwd: g.root}, true)
+	return m.findProject(proto.ProjectRef{Name: g.Name, Cwd: g.Root}, true)
 }
 
-func (m *Model) sidebarProjectDraft(g sidebarGroup) tea.Cmd {
+func (m *Model) sidebarProjectDraft(g sidebar.Group) tea.Cmd {
 	return m.inWorkspace(true, func() tea.Cmd {
 		i := m.sidebarProjectIndex(g)
 		if i < 0 {
@@ -81,14 +82,14 @@ func (m *Model) sidebarProjectDraft(g sidebarGroup) tea.Cmd {
 		t := m.composer()
 		reset := m.useDraftTree(t, ref.Cwd)
 		var expand tea.Cmd
-		if !slices.Contains(m.opts.ExpandedProjects, g.key) {
+		if !slices.Contains(m.opts.ExpandedProjects, g.Key) {
 			expand = m.toggleSidebarGroup(g)
 		}
 		return tea.Batch(switchCmd, reset, expand, m.activate(t))
 	})
 }
 
-func (m *Model) sidebarProjectActions(g sidebarGroup) tea.Cmd {
+func (m *Model) sidebarProjectActions(g sidebar.Group) tea.Cmd {
 	return m.inWorkspace(true, func() tea.Cmd {
 		i := m.sidebarProjectIndex(g)
 		if i < 0 || !m.projectsKnown {
