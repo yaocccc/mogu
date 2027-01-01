@@ -59,6 +59,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 | --- | --- |
 | 共享契约 | `internal/view` 零模块依赖；`internal/proto` 仅导入 `internal/view`；`internal/secure/...` 仅导入 `internal/proto`、`internal/view`；`internal/endpoint` 仅导入 `internal/proto`、`internal/view`、`internal/statefile`。 |
 | 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 与 `examples/...` 均零模块依赖。白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`；`internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`。 |
+| TUI 侧栏 | [`internal/tui/sidebar`](../internal/tui/sidebar/) 在本模块内只依赖 `internal/proto`、`internal/view`，不依赖 Bubble Tea 或 Lip Gloss。它负责排序、项目归属、活动与已匹配行的字段合并。主机选择、身份匹配、分页和操作目标留在 TUI 根包。[Web 的「进行中」列表](../web/src/features/sidebar/projection.ts)在各主机内按 `liveIndex` 排序，不使用 TUI 的首轮时间回退规则。 |
 | 历史展示 | [`internal/daemon/transcript`](../internal/daemon/transcript/) 在本模块内只依赖 `internal/view`，负责工具摘要、延迟占位、文本预览和 JSON 字节预算。daemon 根包选择工具视图并管理分页、订阅和异步加载。 |
 | 文件预览与 Git 工作树 | [`internal/daemon/preview`](../internal/daemon/preview/) 与 [`internal/daemon/worktree`](../internal/daemon/worktree/) 均不依赖本模块其他包。前者读取并校验文件，后者核验成员关系、创建工作树并提供删除前的身份核验依据。会话授权、并发限制、预览回包前复检、受限 Git 进程启动、删除围栏和协议转换由 daemon 根包负责。 |
 | daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea；`cmd/mogu`、`internal/tui/...`、`internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像。 |
@@ -97,7 +98,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 
 - 派发前 `RegisterOperation` 写入带密钥的 HMAC-SHA256 `request_digest` 用于幂等登记。
 - 进入 `send_attempting` 后写者退出或超时，回执落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），`mogud` 绝不自动重发。
-- 只有首次成功写入 `send_attempting` 才能派发。回执写入失败只重试账本；迟到的 ACK 只为原操作提供证据，不能重建已脱离的活跃轮次。
+- 只有首次成功写入 `send_attempting` 才能派发，回读该状态不授予写许可。回执写入失败只重试账本；迟到的 ACK 只为原操作提供证据，不能重建已脱离的活跃轮次。
 - 解除尾部栅栏只能靠冷读历史对账（Pi 用 `driver.BranchEvidence`，Codex 用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。
 
 #### 直接发送与原生注入
@@ -231,6 +232,7 @@ Dependency direction and backend neutrality are enforced by `internal/archtest/`
 | --- | --- |
 | Shared contracts | `internal/view` has zero module dependencies; `internal/proto` imports only `internal/view`; `internal/secure/...` imports only `internal/proto` and `internal/view`; `internal/endpoint` imports only `internal/proto`, `internal/view`, and `internal/statefile`. |
 | Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/mcp/...`, `internal/daemon/backend/activity`, `internal/daemon/backend/fsutil`, `internal/daemon/backend/procutil`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`; `internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`. |
+| TUI sidebar | Within this module, [`internal/tui/sidebar`](../internal/tui/sidebar/) depends only on `internal/proto` and `internal/view`. It uses neither Bubble Tea nor Lip Gloss. It handles ordering, project membership, activity, and field merges for matched rows. The TUI root owns host selection, identity matching, paging, and action targets. The [Web “In progress” list](../web/src/features/sidebar/projection.ts) sorts by `liveIndex` within each host, without the TUI's first-turn time fallback. |
 | Transcript display | [`internal/daemon/transcript`](../internal/daemon/transcript/) depends only on `internal/view` within this module. It handles tool summaries, deferred markers, text previews, and JSON byte budgets. The daemon root selects tool views and manages paging, subscriptions, and asynchronous loading. |
 | File preview and Git worktrees | [`internal/daemon/preview`](../internal/daemon/preview/) and [`internal/daemon/worktree`](../internal/daemon/worktree/) import no other packages in this module. The former reads and validates files; the latter verifies membership, creates worktrees, and supplies checkout identity evidence before removal. The daemon root owns session authorization, concurrency limits, pre-reply preview checks, restricted Git process launch, deletion fences, and wire conversion. |
 | Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea; `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
@@ -269,7 +271,7 @@ A timeout or writer crash never proves user input was not delivered:
 
 - Before dispatch, `RegisterOperation` records an idempotency entry keyed by an HMAC-SHA256 `request_digest`.
 - If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` with `terminal_unknown`); `mogud` never auto-resends.
-- Only the original successful transition to `send_attempting` authorizes dispatch. A failed receipt write retries only the ledger update. A late ACK provides evidence for its own operation without reviving a detached turn.
+- Only the original successful transition to `send_attempting` authorizes dispatch. Reading that state back does not. A failed receipt write retries only the ledger update. A late ACK provides evidence for its own operation without reviving a detached turn.
 - Lifting a tail fence requires cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement paired with native idle proof.
 
 #### Direct submission and native injection
