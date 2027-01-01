@@ -5,7 +5,7 @@
 ## 状态归属与关键流
 
 - **状态归属**：`Model`（[model.go](model.go)）持前景连接 `conn`、`generation`、布局 `lay` 与浮层；单主机状态打包在 `daemonScope`（[daemon_switch.go](daemon_switch.go)），切主机时停入 `parked`，`sidebarScope` 区分侧栏主机（`workspace`）与当前对话主机；`tab`（[tab.go](tab.go)）持权威 `snapshot`、本地草稿/回显、滚动折叠与回执记录。
-- **有序 RPC 与代次**：调用经 `Model.call` → `client.Client.Ordered`（[conn.go](conn.go)）与事件按线序回到 `Model.Update` → `receive`（[receive.go](receive.go)）/`succeeded`（[response.go](response.go)）；`wireMsg` 核对 `generation`，`dropConnection` 递增代次并保留 `operationID` 供只读查账（`queryOperations`）。
+- **有序 RPC 与代次**：调用经 `Model.call` → `client.Client.Ordered`（[conn.go](conn.go)）与事件按线序回到 `Model.Update` → `receive`（[receive.go](receive.go)）/`succeeded`（[response.go](response.go)）；`wireMsg` 核对 `generation`，`dropConnection` 递增代次并保留原 `operationId` 供只读查账（`queryOperations`）。
 - **投影与渲染净化**：`historyDisplayItems`（[transcript_projection.go](transcript_projection.go)）在不改 `tab.snapshot.Items` 原位占位符的前提下叠加 `echoes` 与加载提示，交由 `render.TranscriptCache`（[render/transcript_cache.go](render/transcript_cache.go)）复用布局；不可信文本先经 `render.Clean`（[render/render.go](render/render.go)）净化。
 
 ## 高频任务与测试入口示例（非穷举）
