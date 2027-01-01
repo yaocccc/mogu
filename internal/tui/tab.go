@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/input"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -343,7 +344,7 @@ func (s *daemonScope) idleSummary(t *tab) bool {
 	_, present := s.cards[t]
 	return r != nil && (s.cards == nil || present) && (t.pendingTitle == nil || t.pendingTitle == r) &&
 		r.LogicalID != "" && r.LogicalID == t.logicalID && !s.hidden[t.logicalID] && !t.activeHidden && !r.Hidden &&
-		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && runningStatus(*r) == ""
+		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && sidebar.RunningStatus(*r) == ""
 }
 
 func (s *daemonScope) needsSummaryTitle(t *tab) bool {

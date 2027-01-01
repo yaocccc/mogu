@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
@@ -19,7 +20,7 @@ type sideItem struct {
 	tab            *tab
 	entry          sideEntry
 	listed, hidden bool
-	waitingChild   string // logical ID of the next request to answer
+	activity       sidebar.Activity
 	liveOrder      int
 	group          sidebarGroup
 	section        string
@@ -36,11 +37,9 @@ func (m *Model) sidebarSessions() []sideItem {
 	return slices.DeleteFunc(m.sideChoices().items, func(i sideItem) bool { return i.row.Kind != "" })
 }
 
-func (i sideItem) active() bool { return i.entry.status == "working" || i.entry.status == "input" }
-
 func (i sideItem) keep() bool {
 	t := i.tab
-	if i.active() || i.row.Selected {
+	if i.activity.Active() || i.row.Selected {
 		return true
 	}
 	if t == nil {
@@ -68,37 +67,11 @@ func sideMatch(items []sideItem, id, file, session string) int {
 	return fallback
 }
 
-func replyModified(t *tab) int64 {
-	meta := t.meta()
-	w := meta.Working
-	if w.Active || w.LineOnly || w.Ended.IsZero() || meta.Phase == proto.PhaseFailed ||
-		meta.Status == proto.StatusWorking || meta.Status == proto.StatusWaiting || meta.Status == proto.StatusError {
-		return meta.Modified
-	}
-	for j := len(t.snapshot.Items) - 1; j >= 0; j-- {
-		item := &t.snapshot.Items[j]
-		if item.Role == "user" || item.Error {
-			break
-		}
-		if item.Role == "assistant" && (strings.TrimSpace(item.Text) != "" || item.DeferredBytes > 0 || len(item.Images) > 0) {
-			return max(meta.Modified, w.Ended.UnixMilli())
-		}
-	}
-	return meta.Modified
-}
-
 func (e *sideEntry) attach(r proto.SessionInfo) {
-	s := &e.sum
-	s.LogicalID, s.File = cmp.Or(s.LogicalID, r.LogicalID), cmp.Or(s.File, r.File)
-	s.Cwd, s.ProjectCwd = cmp.Or(s.Cwd, r.Cwd), cmp.Or(s.ProjectCwd, r.ProjectCwd)
-	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
-	s.Modified = max(s.Modified, r.Modified)
-	s.LastUserAt = max(s.LastUserAt, r.LastUserAt)
-	e.workingStartedAt = max(e.workingStartedAt, r.WorkingStartedAt)
-	if s.Title == "" || s.IndexName == "" && r.IndexName != "" {
-		s.IndexName, s.NativeName, s.Title = r.IndexName, r.NativeName, r.Title
+	if useTitle := sidebar.MergeLive(&e.sum, r); useTitle {
 		e.name = cmp.Or(liveTitle(r), e.name)
 	}
+	e.workingStartedAt = max(e.workingStartedAt, r.WorkingStartedAt)
 	e.backend = cmp.Or(e.backend, sessionOwnerBackend(r.Source, r.BackendID))
 	e.session = cmp.Or(e.session, r.Session)
 }
@@ -125,24 +98,27 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 			// A failed import keeps its path on the tab, not as a session alias.
 			file = ""
 		}
-		e := sideEntry{sum: proto.SessionSummary{LogicalID: t.logicalID, File: file, Cwd: t.cwd, ProjectCwd: t.projectCwd}, session: t.session}
+		i := sideItem{scope: s, tab: t}
+		e := &i.entry
+		e.sum = proto.SessionSummary{LogicalID: t.logicalID, File: file, Cwd: t.cwd, ProjectCwd: t.projectCwd}
+		e.session = t.session
 		meta := t.meta()
 		if t.summary != nil {
 			e.attach(*t.summary)
-			e.status = runningStatus(*t.summary)
+			i.activity.Status = sidebar.RunningStatus(*t.summary)
 		} else if t.matchesLive(meta.SessionInfo) || meta.Session == "" && meta.LogicalID == "" && meta.File == "" {
 			e.attach(meta.SessionInfo)
-			e.sum.Modified = replyModified(t)
+			e.sum.Modified = sidebar.ReplyModified(&t.snapshot)
 		}
 		if card, ok := s.cards[t]; ok {
-			e.status, e.backend = card.status, cmp.Or(card.backend, e.backend)
+			i.activity.Status, e.backend = card.status, cmp.Or(card.backend, e.backend)
 		} else if e.backend == "" {
 			e.backend = m.cardBackend(t)
 		}
-		if e.status == "" {
-			e.status = m.cardStatus(t)
+		if i.activity.Status == "" {
+			i.activity.Status = m.cardStatus(t)
 		}
-		i := sideItem{scope: s, tab: t, entry: e, hidden: t.activeHidden || s == &m.daemonScope && meta.Hidden || t.summary != nil && t.summary.Hidden}
+		i.hidden = t.activeHidden || s == &m.daemonScope && meta.Hidden || t.summary != nil && t.summary.Hidden
 		i.row.Selected = t == m.cur
 		if n := sideMatch(items, t.logicalID, file, t.session); n >= 0 {
 			// A subscription can briefly coexist with its discovery summary.
@@ -179,15 +155,15 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		}
 		i := &items[n]
 		i.entry.attach(r)
-		if status := runningStatus(r); !watched && status != "" && (i.tab == nil || !i.tab.ready) {
-			i.entry.status = status
+		if status := sidebar.RunningStatus(r); !watched && status != "" && (i.tab == nil || !i.tab.ready) {
+			i.activity.Status = status
 		}
 		i.hidden = i.hidden || r.Hidden
 	}
 	// Project after merging the parent's own metadata. Never attach a
 	// child's handle, title or controls to the parent.
 	for _, child := range s.running {
-		parent, status := child.DelegatedBy, sidebarStatus(child)
+		parent, status := child.DelegatedBy, sidebar.VisibleStatus(child)
 		if parent == "" || status == "" {
 			continue
 		}
@@ -197,13 +173,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 			items = append(items, sideItem{scope: s})
 			items[n].entry.sum.LogicalID = parent
 		}
-		i := &items[n]
-		if status == "input" && i.waitingChild == "" {
-			i.waitingChild = child.LogicalID
-		}
-		if i.entry.status != "input" {
-			i.entry.status = status
-		}
+		items[n].activity.AddChild(child.LogicalID, status)
 	}
 	for n := range items {
 		items[n].liveOrder = n
@@ -220,29 +190,23 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		}
 	}
 	if history != nil {
-		h := *history
-		h.Modified = max(h.Modified, e.sum.Modified)
-		h.LastUserAt = max(h.LastUserAt, e.sum.LastUserAt)
-		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
-		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
-
-		if e.sum.IndexName == "" && h.IndexName != "" {
-			e.name = summaryText(h)
+		if useTitle := sidebar.MergeHistory(&e.sum, *history); useTitle {
+			e.name = summaryText(e.sum)
 		}
-		e.backend = cmp.Or(sessionOwnerBackend(h.Source, ""), e.backend)
-		e.sum = h
+		e.backend = cmp.Or(sessionOwnerBackend(e.sum.Source, ""), e.backend)
 	}
 	h := e.sum
 	i.hidden = i.hidden || s.hidden[h.LogicalID]
-	if i.hidden && i.waitingChild == "" {
+	waiting := i.activity.WaitingChild != ""
+	if i.hidden && !waiting {
 		return sideItem{}, false
 	}
 	// No visible parent: offer only the pending action, not an archived
 	// session's title or management controls.
-	if i.waitingChild != "" && (i.hidden || history == nil && i.tab == nil && e.session == "") {
+	if waiting && (i.hidden || history == nil && i.tab == nil && e.session == "") {
 		i.hidden, i.tab = true, nil
-		*e = sideEntry{sum: proto.SessionSummary{LogicalID: h.LogicalID}, status: "input"}
-		i.row = render.SessionRow{Name: m.tr("Subtask waiting", "子任务待应答"), Host: host, Status: e.status, ChildInput: true}
+		*e = sideEntry{sum: proto.SessionSummary{LogicalID: h.LogicalID}}
+		i.row = render.SessionRow{Name: m.tr("Subtask waiting", "子任务待应答"), Host: host, Status: i.activity.Status, ChildInput: true}
 		return i, true
 	}
 	var project string
@@ -256,15 +220,17 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	if i.tab != nil && i.tab.summary == nil {
 		e.name = m.scopeTabName(s, i.tab, history)
 	}
-	e.name = cmp.Or(e.name, m.summaryTitle(h))
+	if e.name == "" {
+		e.name = m.summaryTitle(h)
+	}
 	i.row = render.SessionRow{
-		Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend), ChildInput: i.waitingChild != "",
+		Name: e.name, Selected: i.row.Selected, Status: i.activity.Status, Short: s.backendShort(e.backend), ChildInput: waiting,
 		Host: host, Project: project, Indented: m.opts.SidebarByProject,
 	}
 	if w := m.watches[s.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
 		i.row.Status = "error"
 	}
-	if !i.active() {
+	if !i.activity.Active() {
 		i.row.Age = m.recentAge(time.Now().Add(s.skew), h.Modified)
 	}
 	return i, true
@@ -324,27 +290,21 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 
 // A first turn may run before its dispatch is confirmed. Its start time
 // (or the pending local echo during setup) is only a display fallback.
-func (i sideItem) sortTime() int64 {
-	if at := i.entry.sum.LastUserAt; at != 0 || !i.active() {
-		return at
+func (i *sideItem) order() sidebar.Order {
+	key := sidebar.Order{ID: i.entry.sum.LogicalID, LastUserAt: i.entry.sum.LastUserAt, Live: i.liveOrder}
+	if key.LastUserAt == 0 && i.activity.Active() {
+		key.StartedAt, key.PendingAt = i.entry.workingStartedAt, i.tab.pendingFirstSendAt()
 	}
-	return cmp.Or(i.entry.workingStartedAt, i.tab.pendingFirstSendAt())
-}
-
-func compareLastUser(a, b sideItem) int {
-	x, y := a.sortTime(), b.sortTime()
-	if x == 0 && y == 0 {
-		return 0 // stable history or live order when there is no send record
-	}
-	return cmp.Or(cmp.Compare(y, x), cmp.Compare(a.entry.sum.LogicalID, b.entry.sum.LogicalID))
+	return key
 }
 
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
+	sidebar.Sort(rows, (*sideItem).order)
 	p := ws.pager(g.key)
 	ordinary, hidden := 0, false
 	for _, i := range rows {
 		i.group = g
-		if i.listed && !i.active() {
+		if i.listed && !i.activity.Active() {
 			ordinary++
 			if ordinary > render.HistoryPreview && !p.expanded && !i.keep() {
 				hidden = true
@@ -427,12 +387,11 @@ func (m *Model) sideChoices() sideChoices {
 			}
 
 			row := render.SessionRow{Kind: "project", Name: cmp.Or(g.name, baseName(g.root)), Expanded: g.expanded, Actions: g.root != "", Add: g.root != ""}
-			if !g.expanded && slices.ContainsFunc(rows, func(i sideItem) bool { return i.waitingChild != "" }) {
+			if !g.expanded && slices.ContainsFunc(rows, func(i sideItem) bool { return i.activity.WaitingChild != "" }) {
 				row.Name = "● " + row.Name
 			}
 			s.items = append(s.items, sideItem{group: g, row: row})
 			if g.expanded {
-				slices.SortStableFunc(rows, compareLastUser)
 				s.list(rows, ws, g)
 			}
 		}
@@ -445,7 +404,7 @@ func (m *Model) sideChoices() sideChoices {
 				n++
 			}
 			if heading("host:"+host.key, names[host.key], false) {
-				slices.SortStableFunc(other[:n], compareLastUser)
+				sidebar.Sort(other[:n], (*sideItem).order)
 				s.items = append(s.items, other[:n]...)
 			}
 			other = other[n:]
@@ -461,30 +420,19 @@ func (m *Model) sideChoices() sideChoices {
 	}
 	for _, i := range append(rows, other...) {
 		switch {
-		case !i.active():
+		case !i.activity.Active():
 			idle = append(idle, i)
-		case i.entry.sum.LastUserAt != 0 || i.tab.pendingFirstSendAt() != 0:
+		case i.order().HasSend():
 			sent = append(sent, i)
 		default:
 			unconfirmed = append(unconfirmed, i)
 		}
 	}
 	if heading("working", m.tr("In progress", "进行中"), true) {
-		// Insert dated sends without letting working timers reorder the live feed.
-		slices.SortStableFunc(sent, compareLastUser)
-		slices.SortStableFunc(unconfirmed, func(a, b sideItem) int { return cmp.Compare(a.liveOrder, b.liveOrder) })
-		for _, row := range unconfirmed {
-			for len(sent) > 0 && compareLastUser(sent[0], row) < 0 {
-				s.items = append(s.items, sent[0])
-				sent = sent[1:]
-			}
-			s.items = append(s.items, row)
-		}
-		s.items = append(s.items, sent...)
+		s.items = sidebar.AppendWorking(s.items, sent, unconfirmed, (*sideItem).order)
 	}
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
-		slices.SortStableFunc(idle, compareLastUser)
 		s.list(idle, ws, sidebarGroup{})
 		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})

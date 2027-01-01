@@ -107,7 +107,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		}
 		detail += "\n" + label
 	}
-	if item.waitingChild != "" {
+	if item.activity.WaitingChild != "" {
 		detail += m.tr("\n→ Open waiting subagent", "\n→ 打开待处理的子会话")
 	}
 	itemY := s.pointerY
