@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -177,7 +178,7 @@ func TestUnifiedSidebarNonTextReply(t *testing.T) {
 	x.snapshot.Meta.Working = view.Working{Present: true, Ended: time.UnixMilli(42)}
 	for _, item := range []view.Item{{Role: "assistant", DeferredBytes: 100}, {Role: "assistant", Images: []view.Image{{}}}} {
 		x.snapshot.Items = []view.Item{item}
-		if got := replyModified(x); got != 42 {
+		if got := sidebar.ReplyModified(&x.snapshot); got != 42 {
 			t.Errorf("reply time %d for deferred=%d images=%d", got, item.DeferredBytes, len(item.Images))
 		}
 	}
@@ -337,7 +338,7 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
 	drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
 	rows := m.sidebarSessions()
-	if len(rows) != 1 || rows[0].waitingChild != "child" || rows[0].row.Status != "input" || !strings.Contains(m.daemonActivity(m.running), "? 1") {
+	if len(rows) != 1 || rows[0].activity.WaitingChild != "child" || rows[0].row.Status != "input" || !strings.Contains(m.daemonActivity(m.running), "? 1") {
 		t.Fatalf("lost archived request: %+v", rows)
 	}
 	mustNotContain(t, m, "Private", "Archived")
@@ -378,7 +379,7 @@ func TestSidebarParentKeepsMergedMetadataAndFirstWaitingTarget(t *testing.T) {
 	}
 	rows := m.sidebarSessions()
 	if len(rows) != 1 || rows[0].group.root != "/owner" || rows[0].row.Name != "Named" ||
-		rows[0].row.Status != "input" || !rows[0].row.ChildInput || rows[0].waitingChild != "first" {
+		rows[0].row.Status != "input" || !rows[0].row.ChildInput || rows[0].activity.WaitingChild != "first" {
 		t.Fatalf("parent projection: %+v", rows)
 	}
 	want := history
@@ -437,14 +438,14 @@ func TestSidebarChildWatch(t *testing.T) {
 	}
 	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
 	rows := m.sidebarSessions()
-	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].waitingChild != "child" || rows[1].row.Name != "Local" || rows[1].active() {
+	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].activity.WaitingChild != "child" || rows[1].row.Name != "Local" || rows[1].activity.Active() {
 		t.Fatalf("mixed daemons: %+v", rows)
 	}
 	child.Hidden = true
 	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Status: proto.StatusWorking, Hidden: true}
 	m.updateParked(s, s.info, []proto.SessionInfo{parent, child})
 	rows = m.sidebarSessions()
-	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].waitingChild != "child" || rows[1].active() {
+	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].activity.WaitingChild != "child" || rows[1].activity.Active() {
 		t.Fatalf("archived request lost or wrong owner: %+v", rows)
 	}
 	m.updateParked(s, s.info, nil)

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 // Startup rows have a frozen, client-clock activity time. Later insertions
@@ -57,7 +58,7 @@ func (m *Model) dropSummary(id string) {
 }
 
 func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
-	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: runningStatus(r)}
+	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: sidebar.RunningStatus(r)}
 	if r.WorkingStartedAt > 0 {
 		c.started = time.UnixMilli(r.WorkingStartedAt)
 	}
@@ -109,7 +110,7 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	s.running = live
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
-		if id := r.DelegatedBy; id != "" && sidebarStatus(r) != "" {
+		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
 			parents[id] = s.parents[id]
 		}
 	}
@@ -210,7 +211,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			}
 			continue
 		}
-		status := runningStatus(r)
+		status := sidebar.RunningStatus(r)
 		at := cmp.Or(r.Modified, r.WorkingStartedAt)
 		if t == nil {
 			if status == "" || stable == "" && !handles {
@@ -237,7 +238,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			byKey["handle:"+t.session] = t
 		}
 		if t.summary != nil {
-			if status == "" && runningStatus(*t.summary) != "" {
+			if status == "" && sidebar.RunningStatus(*t.summary) != "" {
 				t.unread = true
 			}
 			t.summary, t.pendingTitle = &r, nil
@@ -271,7 +272,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			delete(s.cards, t)
 			return true
 		}
-		if !present && runningStatus(*t.summary) != "" {
+		if !present && sidebar.RunningStatus(*t.summary) != "" {
 			t.unread = true
 		}
 		if !present && (t.summary.Session != "" || t.summary.Status != proto.StatusIdle) {

@@ -8,6 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -65,7 +66,7 @@ func (m *Model) taskStatus(live proto.SessionInfo, result string) string {
 	if live.Status == proto.StatusError || live.Phase == proto.PhaseFailed {
 		return m.tr("Failed", "失败")
 	}
-	switch runningStatus(live) {
+	switch sidebar.RunningStatus(live) {
 	case "input":
 		return m.tr("Waiting", "待处理")
 	case "working":
@@ -110,7 +111,7 @@ func (m *Model) taskSection(s *summaryState) view.DisplayBlock {
 		add(row.LogicalID, row.IndexName, summaryText(row), row.LastDispatch, row.DelegatedAt)
 	}
 	for _, r := range live {
-		if !r.Hidden || runningStatus(r) != "" {
+		if !r.Hidden || sidebar.RunningStatus(r) != "" {
 			add(r.LogicalID, "", "", "", r.DelegatedAt)
 		}
 	}
