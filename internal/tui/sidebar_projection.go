@@ -225,12 +225,17 @@ func (src *sideSource) sessionItem(i sideItem, history *proto.SessionSummary) (s
 	if visibility != parentVisible || waiting && history == nil && i.tab == nil && e.session == "" {
 		// An archived parent offers only its waiting child. While checking
 		// active work, keep its focus identity but no parent target.
-		if !waiting && (visibility != parentUnverified || !i.activity.Active()) {
-			return sideItem{}, false
-		}
-		name := src.lang.Text("Subtask running", "子任务进行中")
-		if waiting {
-			name = src.lang.Text("Subtask waiting", "子任务待应答")
+		name := src.lang.Text("Subtask waiting", "子任务待应答")
+		if !waiting {
+			// The parent's own tab may still be working after its last
+			// child retires. Only live child work warrants a placeholder.
+			if visibility != parentUnverified || !slices.ContainsFunc(s.running, func(child proto.SessionInfo) bool {
+				return child.DelegatedBy == id && sidebar.VisibleStatus(child) == "working"
+			}) {
+				return sideItem{}, false
+			}
+			i.activity.Status = "working"
+			name = src.lang.Text("Subtask running", "子任务进行中")
 		}
 		i.hidden, i.tab = true, nil
 		*e = sideEntry{sum: proto.SessionSummary{LogicalID: id}}

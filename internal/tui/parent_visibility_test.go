@@ -371,6 +371,23 @@ func TestWatchUnreadParentTitle(t *testing.T) {
 	wantParentOpened(t, m, remote, msg)
 }
 
+func TestForegroundRetiredChildDoesNotBorrowTabActivity(t *testing.T) {
+	m, d := wideFixture(t)
+	parent := focusLive(t, m, d, "owner")
+	require.That(t, parent.cardStatus() == "working")
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private"}}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWorking}}))
+	tick := historyTick(t, m)
+	require.That(t, len(m.sidebarSessions()) == 1 && m.sidebarSessions()[0].hidden)
+	drain(t, m, m.acceptLive(nil))
+	require.That(t, len(m.sidebarSessions()) == 0 && parent.cardStatus() == "working", "retired child inherited the tab's activity", sessionNames(m))
+	answerActive(d, proto.SessionSummary{LogicalID: "owner", Title: "Verified"})
+	drain(t, m, m.update(tick))
+	wantRefresh(t, d)
+	rows := m.sidebarSessions()
+	require.That(t, len(rows) == 1 && rows[0].tab == parent && !rows[0].hidden, "verified tab did not return")
+}
+
 func TestForegroundParentAfterFailedRefresh(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
