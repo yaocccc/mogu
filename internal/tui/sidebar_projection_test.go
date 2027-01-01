@@ -289,7 +289,7 @@ func TestSidebarChildInput(t *testing.T) {
 		drain(t, m, m.acceptLive([]proto.SessionInfo{child, work}))
 		noQueuedRequest(t, d)
 		rows := m.sidebarSessions()
-		if len(rows) != 1 || rows[0].tab != parent || rows[0].entry.session != "owner" || rows[0].row.Status != "input" || m.cardStatus(parent) != "idle" {
+		if len(rows) != 1 || rows[0].tab != parent || rows[0].entry.session != "owner" || rows[0].row.Status != "input" || parent.cardStatus() != "idle" {
 			t.Fatalf("parent target or state changed: %+v", rows)
 		}
 		y := historyY(m, "owner")
@@ -911,12 +911,12 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		draft.clearRequestFlags(submit.r, false)
 		op := proto.OperationStatus{OperationID: input.op, LogicalID: "new", State: "accepted", Seq: 1}
 		m.operationUpdate(draft, op)
-		if got := m.cardStatus(draft); got != "working" {
+		if got := draft.cardStatus(); got != "working" {
 			t.Fatalf("accepted before working patch: %s", got)
 		}
 		op.Reason, op.Seq = "terminal_unknown", 2
 		m.operationUpdate(draft, op)
-		if got := m.cardStatus(draft); got != "idle" {
+		if got := draft.cardStatus(); got != "idle" {
 			t.Fatalf("ended turn: %s", got)
 		}
 	})
@@ -932,8 +932,8 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		}
 		for _, receipt := range []proto.OperationStatus{{State: "unknown"}, {State: "accepted", Reason: "terminal_unknown"}} {
 			x.operations = map[string]proto.OperationStatus{"send": receipt}
-			if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || m.cardStatus(x) != "idle" {
-				t.Fatalf("receipt %+v still promoted the row: %v, %s", receipt, got, m.cardStatus(x))
+			if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || x.cardStatus() != "idle" {
+				t.Fatalf("receipt %+v still promoted the row: %v, %s", receipt, got, x.cardStatus())
 			}
 		}
 	})

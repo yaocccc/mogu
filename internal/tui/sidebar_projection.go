@@ -116,7 +116,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 			e.backend = m.cardBackend(t)
 		}
 		if i.activity.Status == "" {
-			i.activity.Status = m.cardStatus(t)
+			i.activity.Status = t.cardStatus()
 		}
 		i.hidden = t.activeHidden || s == &m.daemonScope && meta.Hidden || t.summary != nil && t.summary.Hidden
 		i.row.Selected = t == m.cur
@@ -134,7 +134,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		if r.DelegatedBy != "" {
 			continue
 		}
-		// mergeLive already validated parked handles and owns card activity.
+		// reconcileLive already validated parked handles and owns card activity.
 		// Only a durable ID may supplement the card with live metadata.
 		file := r.File
 		if watched {
