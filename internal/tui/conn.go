@@ -37,6 +37,7 @@ type request struct {
 	delegate                 *delegateDraft // model preview for this editor only
 	wake                     *commandWake
 	titleTabs                map[string]int // logical ID -> requesting tab
+	listID                   uint64         // order among this daemon's index reads
 	cursor                   string         // history page requested by the sidebar or resume picker
 	input                    *echo          // frozen first input, submitted only after verifying the subscription
 	method, session, draft   string

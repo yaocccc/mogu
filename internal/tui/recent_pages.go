@@ -204,8 +204,7 @@ func (m *Model) loadRecent(s *daemonScope, group, cursor string) tea.Cmd {
 		}
 		p.refresh = false
 	}
-	m.recentID++
-	p.busy, p.cursor, p.version, p.id = true, cursor, m.historyVersion, m.recentID
+	p.busy, p.cursor, p.version, p.id = true, cursor, m.historyVersion, cmp.Or(s, &m.daemonScope).nextListID()
 	q := proto.SessionsListParams{ProjectCwd: p.root, ByLastUser: true, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
 	r := request{method: proto.MethodSessionsList, version: p.id, group: group, cursor: cursor}
 	if s == nil {
@@ -320,7 +319,7 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 		if at >= 0 && l.TitlesPending {
 			retained = p.refreshTitles(*rows, at, l.Sessions)
 		}
-		scope.listedPage(l)
+		scope.listedPage(l, r.version)
 		hadLater := at >= 0 && at+1 < len(p.pages)
 		var truncated bool
 		at, truncated = mergeSessionPage(&p.pages, rows, at, cursor, l.Next, l.TitlesPending, waitingForTitles(l), l.Sessions)

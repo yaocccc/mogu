@@ -366,7 +366,7 @@ func (a titleSource) or(b titleSource) titleSource {
 }
 
 func (s *daemonScope) applyHistoryTitle(t *tab, row *proto.SessionSummary) {
-	if row == nil || row.Title == "" {
+	if row == nil || row.Title == "" || s.visibility(t.logicalID) != parentVisible {
 		return
 	}
 	if t.summary == nil {
@@ -439,7 +439,9 @@ func (m *Model) requestTabTitles() tea.Cmd {
 	missing := m.parentLookups(true)
 	if len(missing) > 0 {
 		for _, row := range m.recent {
-			delete(missing, row.LogicalID)
+			if m.visibility(row.LogicalID) == parentVisible {
+				delete(missing, row.LogicalID)
+			}
 		}
 	}
 	for _, t := range m.tabs {
@@ -460,7 +462,7 @@ func (m *Model) requestTabTitles() tea.Cmd {
 		if !m.needsSummaryTitle(t) {
 			continue
 		}
-		if row := known[t.logicalID]; row != nil {
+		if row := known[t.logicalID]; row != nil && m.visibility(t.logicalID) == parentVisible {
 			m.applyHistoryTitle(t, row)
 		} else if t.pendingTitle != nil {
 			missing[t.logicalID] = t.id
@@ -476,7 +478,7 @@ func (m *Model) requestTitles(missing map[string]int) tea.Cmd {
 		for _, id := range batch {
 			tabs[id] = missing[id]
 		}
-		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}))
+		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs, listID: m.beginTitles(tabs)}, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}))
 	}
 	return tea.Batch(cmds...)
 }
@@ -487,6 +489,7 @@ func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 		return
 	}
 	m.updateSideChoices(func() {
+		m.currentTitles(r.titleTabs, r.listID)
 		m.updateTitles(m.summaries, r.titleTabs, list)
 		m.pruneResume()
 		for i := range list.Sessions {

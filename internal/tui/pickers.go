@@ -74,7 +74,7 @@ func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
 	q := proto.SessionsListParams{ProjectCwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: true}
 	q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
 	p.resumeBusy, p.resumeDirty, p.resumeCheck = true, false, nil
-	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
+	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor, listID: m.nextListID()}, q)
 }
 
 func (m *Model) refreshResume() tea.Cmd {
@@ -247,7 +247,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		// Only a fresh page can supply titles or confirm a restore.
 		if !p.resumeDirty {
 			m.updateSideChoices(func() {
-				m.listedPage(v)
+				m.listedPage(v, r.listID)
 				m.hydrateTitles(m.summaries, v.Sessions)
 			})
 		}

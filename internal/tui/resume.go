@@ -159,6 +159,11 @@ func (m *Model) resumeScrolled(p *popup, delta int) tea.Cmd {
 func (m *Model) resumeHiddenIDs() map[string]bool {
 	ids := make(map[string]bool, len(m.hidden))
 	maps.Copy(ids, m.hidden)
+	for id, p := range m.parents {
+		if p.visibility != parentVisible {
+			ids[id] = true
+		}
+	}
 	for _, row := range m.running {
 		if row.Hidden && row.LogicalID != "" {
 			ids[row.LogicalID] = true

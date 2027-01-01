@@ -78,6 +78,9 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			return tea.Batch(cmd, refresh)
 		})
 	case proto.EventSessionsChanged:
+		if len(m.parents) != 0 {
+			m.updateSideChoices(m.recheckParents)
+		}
 		if s := m.currentSummary(); s != nil {
 			s.tasksDirty = true
 		}

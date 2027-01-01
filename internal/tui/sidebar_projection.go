@@ -38,7 +38,6 @@ type sideSource struct {
 	lang      i18n.Language
 	byProject bool
 	offline   bool
-	recheck   bool
 }
 
 type sideChoices struct {
@@ -149,7 +148,6 @@ func (m *Model) sideLive(s *daemonScope, draft *tab, host string) sideSource {
 	src := sideSource{
 		scope: s, live: items, host: host, now: time.Now().Add(s.skew), lang: m.opts.Theme.Language,
 		byProject: m.opts.SidebarByProject, offline: w != nil && (w.refused || w.incompatible || w.retry > 0),
-		recheck: w != nil && w.titleBusy,
 	}
 	src.mergeRunning(s == &m.daemonScope, s == m.workspace)
 	return src
@@ -201,11 +199,6 @@ func (src *sideSource) mergeRunning(foreground, workspace bool) {
 			items = append(items, sideItem{scope: s})
 			items[n].entry.sum.LogicalID = parent
 		}
-		// A parked page is not proof of visibility while the parent is
-		// unverified. Mask only this projection, not the cached page.
-		if !foreground && (src.recheck || s.parents[parent].LogicalID == "") && !s.hasWriter(parent) {
-			items[n].hidden = true
-		}
 		items[n].activity.AddChild(child.LogicalID, status)
 	}
 	for n := range items {
@@ -217,10 +210,32 @@ func (src *sideSource) mergeRunning(foreground, workspace bool) {
 func (src *sideSource) sessionItem(i sideItem, history *proto.SessionSummary) (sideItem, bool) {
 	s := src.scope
 	e := &i.entry
-	if history == nil {
-		if parent, ok := s.parents[e.sum.LogicalID]; ok && parent.LogicalID != "" {
-			history = &parent
+	id := e.sum.LogicalID
+	if history != nil && history.LogicalID != "" {
+		id = history.LogicalID
+	}
+	if p := s.parents[id]; p != nil && p.row.LogicalID != "" {
+		history = &p.row
+	}
+	visibility := s.visibility(id)
+	if i.hidden {
+		visibility = parentArchived
+	}
+	waiting := i.activity.WaitingChild != ""
+	if visibility != parentVisible || waiting && history == nil && i.tab == nil && e.session == "" {
+		// An archived parent offers only its waiting child. While checking
+		// active work, keep its focus identity but no parent target.
+		if !waiting && (visibility != parentUnverified || !i.activity.Active()) {
+			return sideItem{}, false
 		}
+		name := src.lang.Text("Subtask running", "子任务进行中")
+		if waiting {
+			name = src.lang.Text("Subtask waiting", "子任务待应答")
+		}
+		i.hidden, i.tab = true, nil
+		*e = sideEntry{sum: proto.SessionSummary{LogicalID: id}}
+		i.row = render.SessionRow{Name: name, Host: src.host, Status: i.activity.Status, ChildInput: waiting}
+		return i, true
 	}
 	if history != nil {
 		if useTitle := sidebar.MergeHistory(&e.sum, *history); useTitle {
@@ -229,18 +244,6 @@ func (src *sideSource) sessionItem(i sideItem, history *proto.SessionSummary) (s
 		e.backend = cmp.Or(sessionOwnerBackend(history.Source, ""), e.backend)
 	}
 	h := e.sum
-	i.hidden = i.hidden || s.hidden[h.LogicalID]
-	if i.hidden && i.activity.WaitingChild == "" {
-		return sideItem{}, false
-	}
-	// No visible parent: offer only the pending action, not an archived
-	// session's title or management controls.
-	if i.activity.WaitingChild != "" && (i.hidden || history == nil && i.tab == nil && e.session == "") {
-		i.hidden, i.tab = true, nil
-		*e = sideEntry{sum: proto.SessionSummary{LogicalID: h.LogicalID}}
-		i.row = render.SessionRow{Name: src.lang.Text("Subtask waiting", "子任务待应答"), Host: src.host, Status: i.activity.Status, ChildInput: true}
-		return i, true
-	}
 	var project string
 	if !src.byProject {
 		root := cmp.Or(h.ProjectCwd, h.Cwd)

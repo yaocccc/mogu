@@ -197,6 +197,9 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 
 func (m *Model) selectSide(i sideItem) tea.Cmd {
 	if i.hidden {
+		if i.activity.WaitingChild == "" {
+			return nil
+		}
 		return m.openSideTarget(i.scope, recentTarget{logicalID: i.activity.WaitingChild, delegatedBy: i.entry.sum.LogicalID})
 	}
 	if i.tab != nil && (i.scope != &m.daemonScope || i.tab.summary == nil) {

@@ -27,8 +27,16 @@ type daemonWatch struct {
 	online       bool
 	conn         *client.Client
 	titleBusy    bool
-	titleRefresh bool
+	titleRefresh titleRefresh
 }
+
+type titleRefresh uint8
+
+const (
+	noTitles titleRefresh = iota
+	missingTitles
+	allTitles
+)
 
 type watchMsg struct {
 	listed   proto.SessionsListResult
@@ -38,6 +46,8 @@ type watchMsg struct {
 	skew     time.Duration // sampled at handshake, only on the initial list
 	live     []proto.SessionInfo
 	titles   map[string]int // logical ID -> requesting tab, as in request.titleTabs
+	listID   uint64
+	partial  []string // same-watch confirmations unaffected by a truncated ID batch
 	recent   bool
 	projects *proto.ProjectsResult
 	footer   bool
@@ -177,19 +187,16 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	if v.titles != nil {
 		defer m.restoreSideFocus()()
 		w.titleBusy = false
-		// Keep unrelated card titles, but let the newer lookup decide
-		// whether each parent is still visible.
-		if w.titleRefresh {
-			for id, tab := range v.titles {
-				if _, parent := s.parents[id]; parent || tab == 0 {
-					delete(v.titles, id)
-				}
+		for _, id := range v.partial {
+			if p := s.parents[id]; p != nil && p.version == v.listID {
+				p.visibility = parentVisible
 			}
 		}
+		s.currentTitles(v.titles, v.listID)
 		s.updateTitles(s.tabs, v.titles, v.listed)
-		if w.titleRefresh {
-			w.titleRefresh = false
-			return m.watchTitles(s, w)
+		if next := w.titleRefresh; next != noTitles {
+			w.titleRefresh = noTitles
+			return m.readWatchTitles(s, w, next, nil)
 		}
 		return nil
 	}
@@ -243,10 +250,15 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		var needTitles bool
 		m.updateSideChoices(func() {
 			needTitles = m.updateParked(s, v.info, v.live)
+			if resume {
+				s.recheckParents()
+			}
 		})
 		// A change may have been missed between connections.
-		if resume || needTitles {
-			titles = m.watchTitles(s, w)
+		if resume {
+			titles = m.readWatchTitles(s, w, allTitles, nil)
+		} else if needTitles {
+			titles = m.readWatchTitles(s, w, missingTitles, nil)
 		}
 	}
 	changes := s == m.workspace || len(s.parents) != 0 || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
@@ -273,11 +285,29 @@ func (s *daemonScope) pendingSummaryTitle(t *tab) bool {
 }
 
 func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
+	// A never-visited host has no parked pages. Its last complete ID
+	// result on this same connection survives a truncated (not failed)
+	// reply. Never fall back to a cached workspace or a former connection.
+	var confirmed []string
+	if s.watchOnly && !w.titleBusy {
+		for id, p := range s.parents {
+			if p.visibility == parentVisible && !s.hasWriter(id) {
+				confirmed = append(confirmed, id)
+			}
+		}
+	}
+	m.updateSideChoices(s.recheckParents)
+	return m.readWatchTitles(s, w, allTitles, confirmed)
+}
+
+// Serialize only the reads. A new child needs missing titles, not a
+// second check of every parent in the current batch.
+func (m *Model) readWatchTitles(s *daemonScope, w *daemonWatch, refresh titleRefresh, confirmed []string) tea.Cmd {
 	if w.titleBusy {
-		w.titleRefresh = true
+		w.titleRefresh = max(w.titleRefresh, refresh)
 		return nil
 	}
-	tabs := s.parentLookups(true)
+	tabs := s.parentLookups(refresh == allTitles)
 	for _, t := range s.tabs {
 		if s.pendingSummaryTitle(t) {
 			tabs[t.logicalID] = t.id
@@ -286,17 +316,27 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 	if len(tabs) == 0 {
 		return nil
 	}
-	m.updateSideChoices(func() { w.titleBusy = true })
+	w.titleBusy = true
+	listID := s.beginTitles(tabs)
 	life, c := m.ctx, w.conn
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 10*time.Second)
 		defer cancel()
 		ids := slices.Sorted(maps.Keys(tabs))
 		fetched := make(map[string]int, len(tabs))
+		v := watchMsg{watch: w, conn: c, titles: fetched, listID: listID}
 		merged := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
 		for batch := range slices.Chunk(ids, 200) {
 			var page proto.SessionsListResult
-			if c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}, &page) != nil || !completeTitleList(page) {
+			if c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}, &page) != nil {
+				break
+			}
+			if !completeTitleList(page) {
+				for _, id := range confirmed {
+					if _, ok := slices.BinarySearch(batch, id); ok {
+						v.partial = append(v.partial, id)
+					}
+				}
 				break
 			}
 			merged.Sessions = append(merged.Sessions, page.Sessions...)
@@ -306,41 +346,10 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 				fetched[id] = tabs[id]
 			}
 		}
-		v := watchMsg{watch: w, conn: c, titles: fetched}
 		if len(fetched) > 0 {
 			v.listed = merged
 		}
 		return v
-	}
-}
-
-func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list proto.SessionsListResult) {
-	if !completeTitleList(list) {
-		return
-	}
-	rows := make(titleRows, len(list.Sessions))
-	rows.add(list.Sessions)
-	// Unlike a regular page, a complete indexed lookup accounts for
-	// every requested ID. A zero tab still identifies a requested
-	// parent even if the last child finished while the call was in flight.
-	for id, tab := range requested {
-		if _, parent := s.parents[id]; !parent && tab != 0 {
-			continue
-		}
-		if row := rows[id]; row != nil {
-			s.listedVisible(*row, list.TitlesPending)
-		} else if !s.hasWriter(id) {
-			s.hideUntilListed(id)
-		}
-	}
-	for _, t := range tabs {
-		if id, ok := requested[t.logicalID]; !ok || id != t.id || t.pendingTitle == nil {
-			continue
-		}
-		s.applyHistoryTitle(t, rows[t.logicalID])
-		if !list.TitlesPending {
-			t.pendingTitle = nil
-		}
 	}
 }
 
@@ -434,17 +443,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
-	previous := s.parents
-	needParents := s.setLive(live)
-	if w := m.watches[s.key]; w != nil && w.titleBusy {
-		// A finished child loses its neutral entry, not the protection
-		// against reading its parent's title from an unverified page.
-		for id := range previous {
-			if _, active := s.parents[id]; !active && !s.hasWriter(id) {
-				s.hideUntilListed(id)
-			}
-		}
-	}
+	needParents := s.setLive(live, nil)
 	needTitles := m.mergeLive(s, live, same, canUseHandles)
 	s.openedLive = true
 	return needTitles || needParents

@@ -54,7 +54,8 @@ type daemonScope struct {
 	recentPages               recentPager
 	groupPages                map[string]*recentPager
 	running                   []proto.SessionInfo
-	parents                   map[string]proto.SessionSummary // indexed rows for parents of live work
+	parents                   map[string]*parentState
+	listID                    uint64
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration
@@ -121,6 +122,7 @@ func (m *Model) parkScope() *daemonScope {
 func (m *Model) loadScope(s *daemonScope) {
 	m.daemonScope = *s
 	m.daemonScope.cards, m.daemonScope.watchOnly = nil, false
+	m.recheckParents()
 	m.daemonURL, m.opts.DaemonLocal, m.opts.Cwd, m.side.historyOffset = s.url, s.local, s.cwd, s.historyOffset
 	m.tabs, m.summaries = nil, nil
 	for _, t := range s.tabs {
