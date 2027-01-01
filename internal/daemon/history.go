@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -101,40 +98,6 @@ func (h *handle) itemSize(index int) int {
 	return len(marshal(h.snapshot.Items[index]))
 }
 
-// Ordinarily preserve identity. The original item is addressable by absolute
-// index and revision even if an unusually large ID or role itself cannot fit.
-func deferredItem(item view.Item, n, budget int) view.Item {
-	v := view.Item{Source: item.Source, DeferredBytes: n, ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Running: item.Running, HasResult: item.HasResult, Error: item.Error}
-	if len(v.Role) > 64 {
-		v.Role = ""
-	}
-	if len(v.ID) > budget || len(marshal(v))+2 > budget {
-		v.ID = ""
-	}
-	v.Display = item.Display
-	if v.Display != nil && len(marshal(v))+2 > budget {
-		v.Display = nil
-	}
-	if v.Display == nil {
-		return v
-	}
-	// Clients open tasks and title the card by tool identity. Add each whole
-	// identifier only if it fits; never truncate or derive one.
-	for _, f := range []struct {
-		dst *string
-		src string
-	}{{&v.ToolName, item.ToolName}, {&v.ToolID, item.ToolID}} {
-		if len(f.src) > budget {
-			continue
-		}
-		*f.dst = f.src
-		if len(marshal(v))+2 > budget {
-			*f.dst = ""
-		}
-	}
-	return v
-}
-
 func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.SessionHistoryPage {
 	limit := maxHistoryItems
 	if budget > defaultHistoryBytes {
@@ -153,56 +116,24 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
 	if def, ok := h.deferredItems[item.ID]; ok {
-		item = deferredItem(item, n+def.ExtraBytes, budget)
-		return item, len(marshal(item))
+		return transcript.DeferredItem(item, n+def.ExtraBytes, budget)
 	}
 	if n+2 > budget {
-		item = deferredItem(item, n, budget)
-		n = len(marshal(item))
+		return transcript.DeferredItem(item, n, budget)
 	}
 	return item, n
-}
-
-// Strip before clipping: a cut through an OSC title or link could expose
-// control payload as visible text. The byte-oriented ANSI parser does not
-// recognize Unicode C1 introducers; leave those items for the full renderer.
-func previewSource(text string) string {
-	if strings.IndexByte(text, 0xc2) >= 0 && strings.ContainsAny(text, "\u0090\u0098\u009b\u009d\u009e\u009f") {
-		return ""
-	}
-	if strings.ContainsRune(text, '\x1b') {
-		return ansi.Strip(text)
-	}
-	return text
 }
 
 // A busy transcript may change revision faster than a reader can hydrate a
 // marker. Spend spare bytes on the latest visible text, never at the cost of
 // another row. The marker still addresses the exact original, not this preview.
 func (h *handle) previewDeferred(start int, items []view.Item, room int) {
-	const limit = 1024 - len("…")
 	for i := len(items) - 1; i >= 0 && room > 0; i-- {
 		v := &items[i]
 		if v.DeferredBytes == 0 || v.Display != nil {
 			continue
 		}
-		var text string
-		switch v.Role {
-		case "user":
-			text = transcript.Prefix(previewSource(h.snapshot.Items[start+i].Text), limit)
-		case "assistant", "tool", "toolResult":
-			text = previewSource(h.snapshot.Items[start+i].Text)
-			if len(text) > limit {
-				j := len(text) - limit
-				for j < len(text) && !utf8.RuneStart(text[j]) {
-					j++
-				}
-				text = "…" + text[j:]
-			}
-		default:
-			continue
-		}
-		if n := len(`,"text":`) + len(marshal(text)); text != "" && n <= room {
+		if text, n := transcript.DeferredPreview(v.Role, h.snapshot.Items[start+i].Text, room); n > 0 {
 			v.Text = text
 			room -= n
 		}
@@ -603,8 +534,8 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 					continue
 				}
 				full := len(marshal(v))
-				marker := deferredItem(v, full, budget)
-				if saved := full - len(marshal(marker)); saved > 0 {
+				marker, size := transcript.DeferredItem(v, full, budget)
+				if saved := full - size; saved > 0 {
 					replace(j, marker)
 					used -= saved
 				}

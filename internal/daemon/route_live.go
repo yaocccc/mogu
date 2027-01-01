@@ -264,7 +264,7 @@ func (h *handle) trimScrollback(end, size int) int {
 			continue
 		}
 		size -= liveItemBytes(*v)
-		v.Text = transcript.Prefix(previewSource(v.Text), 1024) + "\n[output truncated]"
+		v.Text = transcript.TruncatedOutput(v.Text)
 		v.Details, v.Images, v.Display = nil, nil, nil
 		if len(v.Arguments) > 4096 {
 			v.Arguments = nil

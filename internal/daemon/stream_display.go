@@ -92,7 +92,7 @@ func (h *handle) shrinkToolOutput(id string, cost int) {
 		if row.ItemID == id || row.Kind != driver.ToolUpdated || !row.Display.Finished || len(row.Text) <= 4096 {
 			continue
 		}
-		text := transcript.Prefix(previewSource(row.Text), 1024) + "\n[output truncated]"
+		text := transcript.TruncatedOutput(row.Text)
 		s.bytes -= len(row.Text) - len(text)
 		row.Text = text
 		if h.canDisplay() {
