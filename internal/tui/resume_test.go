@@ -588,6 +588,72 @@ func TestResumeTrailingChange(t *testing.T) {
 	}
 }
 
+func TestResumeTrailingMembership(t *testing.T) {
+	for _, mode := range []string{"archive in prefix", "new search match", "new session"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := wideFixture(t)
+			query := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
+			first := recentPage(0, "more")
+			first.Total = 21
+			d.on(proto.MethodSessionsList, fixedReply(first, nil))
+			p := openProjectResume(t, m, d)
+			keep := proto.SessionSummary{LogicalID: "keep", Title: "Result one"}
+			old := proto.SessionsListResult{Sessions: []proto.SessionSummary{keep}, Total: 1}
+			fresh := proto.SessionsListResult{Sessions: []proto.SessionSummary{keep, {LogicalID: "new", Title: "Result two"}}, Total: 2}
+			var cmd tea.Cmd
+			switch mode {
+			case "archive in prefix":
+				p.moveTo(m, 19)
+				query.Cursor, old.Total = "more", 21
+				cmd = m.resumeScrolled(p, 1)
+				// The tail still exists, but a row on the first page was
+				// archived after the last snapshot of this continuation.
+				fresh.Sessions, fresh.Total = append(slices.Clone(first.Sessions[1:]), keep), 20
+			case "new search match":
+				p.edit.SetValue("Result")
+				query.Query, old.TitlesPending = "Result", true
+				cmd = m.update(debounced[resumeSearch](t, func() tea.Cmd { return m.popupChanged(p) }))
+			default:
+				cmd = m.refreshResume()
+			}
+			d.on(proto.MethodSessionsList, fixedReply(old, nil))
+			var last delayedHistory
+			for range 2 {
+				require.That(t, cmd != nil && cmd() == nil)
+				reply := <-m.conn.Events()
+				wantPages(t, d, query)
+				last = historyTick(t, m)
+				cmd = m.receive(reply)
+			}
+			require.That(t, cmd == nil && !p.resumeBusy)
+			d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+				q, _ := decode[proto.SessionsListParams](f.Params)
+				if q.Cursor != "" {
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "list_changed"}
+				}
+				return fresh, nil
+			})
+			drain(t, m, m.update(last))
+			if p.resumeBusy || len(p.options) != len(fresh.Sessions) {
+				t.Errorf("did not settle final membership: busy=%t got %d rows, want %d", p.resumeBusy, len(p.options), len(fresh.Sessions))
+			}
+			requests := []proto.SessionsListParams{query}
+			if query.Cursor != "" {
+				requests = append(requests, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+			}
+			waited := wantRefresh(t, d, requests...)
+			if query.Cursor != "" {
+				require.That(t, slices.Equal(waited, []string{"", "more", ""}), "list_changed did not restart at the head", waited)
+				require.That(t, p.selected == 18 && p.options[p.selected].label == "listed-19" && p.nextPage == "", "restart displaced selection", p.selected)
+			}
+			for i, row := range fresh.Sessions {
+				require.That(t, p.options[i].label == row.Title, i, p.options[i].label)
+			}
+			mustNotContain(t, m, "listed-0")
+		})
+	}
+}
+
 func TestResumeTrailingContinuation(t *testing.T) {
 	m, d := wideFixture(t)
 	first := recentPage(0, "more")

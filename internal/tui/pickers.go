@@ -254,6 +254,16 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		// Don't wait for the title of an already archived row.
 		if hidden := m.resumeHiddenIDs(); len(hidden) > 0 {
 			v.Sessions = slices.DeleteFunc(v.Sessions, func(row proto.SessionSummary) bool { return hidden[row.LogicalID] })
+			if p.resumeDirty {
+				// A new history head can release a retired writer's hide
+				// before we compare it with the displayed options.
+				for id := range hidden {
+					if m.visibility(id) == parentUnverified {
+						delete(hidden, id)
+					}
+				}
+				p.resumeCheck.omitted = hidden
+			}
 		}
 	}
 	for _, status := range v.Discovery {
@@ -293,7 +303,6 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	p.resumeRestart = false
 	m.showResumeOptions(p, selected.value)
 	if p.resumeDirty {
-		p.resumeCheck.previous = previous
 		return m.finishResumeCheck(p)
 	}
 	p.resumeCheck = nil

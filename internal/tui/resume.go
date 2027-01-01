@@ -221,10 +221,10 @@ func (m *Model) refreshChangedResume() tea.Cmd {
 // overtakes it, publish the page and rendezvous with the debounced history
 // head. Either reply can arrive first; neither waits for a quiet daemon.
 type resumeCheck struct {
-	cursor   string
-	previous int // next pending title page after this one is confirmed
-	version  uint64
-	head     []proto.SessionSummary
+	cursor  string
+	version uint64
+	head    []proto.SessionSummary
+	omitted map[string]bool // confirmed hides already removed from the picker
 }
 
 func (m *Model) recheckResume(p *popup, cursor string) tea.Cmd {
@@ -248,22 +248,31 @@ func (m *Model) finishResumeCheck(p *popup) tea.Cmd {
 		return nil
 	}
 	p.resumeCheck, p.resumeDirty = nil, false
-	// A current head can confirm the displayed rows, not prove archive
-	// by omission. Ask the picker itself about missing or pending rows.
-	last := p.resumePages[len(p.resumePages)-1]
-	if p.hidden || last.cursor != c.cursor || last.waiting || last.start >= len(p.options) {
+	// Only the original cursor can authenticate a continuation's prefix.
+	// A search may gain matches even if every current hit has a title.
+	if c.cursor != "" || len(p.resumePages) != 1 || p.resumePages[0].waiting ||
+		p.hidden || p.resumeBackend != "" || strings.TrimSpace(p.edit.Value()) != "" {
 		return m.recheckResume(p, c.cursor)
 	}
-	for _, o := range p.options[last.start:] {
-		row, ok := o.data.(proto.SessionSummary)
-		if !ok || row.LogicalID == "" || !slices.ContainsFunc(c.head, func(s proto.SessionSummary) bool {
-			return s.LogicalID == row.LogicalID && s.Modified == row.Modified && summaryText(s) == summaryText(row)
+	// A matching ordinary head can save a read. Compare both directions:
+	// a missing or additional row calls for a refresh, not an archive.
+	hidden := m.resumeHiddenIDs()
+	visible := 0
+	for _, current := range c.head {
+		if hidden[current.LogicalID] || c.omitted[current.LogicalID] {
+			continue
+		}
+		visible++
+		if current.LogicalID == "" || !slices.ContainsFunc(p.options, func(o option) bool {
+			row, ok := o.data.(proto.SessionSummary)
+			row.LastUserAt = current.LastUserAt // only ByLastUser supplies it
+			return ok && row == current
 		}) {
 			return m.recheckResume(p, c.cursor)
 		}
 	}
-	if c.previous >= 0 {
-		return m.resumePage(p, p.resumePages[c.previous].cursor)
+	if visible != len(p.options) {
+		return m.recheckResume(p, c.cursor)
 	}
 	return nil
 }
