@@ -293,7 +293,6 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 		p.refresh = false
 		return m.loadRecent(s, r.group, "")
 	}
-	scope.listedVisible(l.Sessions)
 	at := slices.IndexFunc(p.pages, func(page sessionPage) bool { return page.cursor == cursor })
 	appending := at < 0 && cursor != ""
 	// A continuation may point into an existing suffix on refresh, but
@@ -308,6 +307,7 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 		}
 	}
 	m.updateSideChoices(func() {
+		scope.listedVisible(l.Sessions)
 		var retained []proto.SessionSummary
 		if at >= 0 && l.TitlesPending {
 			retained = p.refreshTitles(*rows, at, l.Sessions)

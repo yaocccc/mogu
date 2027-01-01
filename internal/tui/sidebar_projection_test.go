@@ -404,6 +404,32 @@ func TestSidebarArchivedParentLeavesLive(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarRestoreParentKeepsFocus(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Parent", LastUserAt: 20}
+	m.recent = []proto.SessionSummary{owner}
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Hidden: true}
+	other := proto.SessionInfo{Session: "b", LogicalID: "b", Title: "Beta", Status: proto.StatusWorking, LastUserAt: 10}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
+	drain(t, m, m.acceptLive([]proto.SessionInfo{other, child}))
+	if got := sessionNames(m); !slices.Equal(got, []string{"Beta", "Subtask waiting"}) {
+		t.Fatal(got)
+	}
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
+	// Revealing the parent's cached send time moves it above Beta.
+	m.mergeRecent(nil, request{}, proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}, Total: 1})
+	if got := sessionNames(m); !slices.Equal(got, []string{"Parent", "Beta"}) || m.choice != sessionChoice(m, 1) {
+		t.Errorf("restoring parent displaced focus: rows=%v choice=%d", got, m.choice)
+	}
+	press(t, m, key(tea.KeyEnter))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "b" {
+		t.Fatalf("Enter opened %q instead of Beta", opened.LogicalID)
+	}
+	wantSubscription(t, d, "b")
+}
+
 func TestSidebarArchivedParentReconnect(t *testing.T) {
 	for _, retired := range []bool{false, true} {
 		m, d := wideFixture(t)

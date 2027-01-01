@@ -239,8 +239,10 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	selected, _ := p.chosen()
 	now := time.Now()
 	if !p.hidden {
-		m.listedVisible(v.Sessions)
-		m.updateSideChoices(func() { m.hydrateTitles(m.summaries, v.Sessions) })
+		m.updateSideChoices(func() {
+			m.listedVisible(v.Sessions)
+			m.hydrateTitles(m.summaries, v.Sessions)
+		})
 	}
 	for _, status := range v.Discovery {
 		p.rememberSource(status.Instance)
