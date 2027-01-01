@@ -16,6 +16,7 @@
 | MCP、问卷、子会话 | [本机 MCP](docs/architecture.md#本机-mcp-服务ask_question)、[子会话归属](docs/architecture.md#子会话归属) | `internal/daemon/` 下的 `mcp/`、`delegate_tools.go`、`backend/questionnaire/` |
 | Lua、工具视图、Worker、通知 | [插件](docs/plugins.md)、[工具视图](docs/tool-views.md)、[通知](docs/notifications.md) | `internal/daemon/` 下的 `plugin/`、`toolview/`、`backend/tooldefs/`；[插件示例](examples/plugins/) |
 | 配置、配对、额度 | [配置与运维](docs/configuration.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/pairing.go`、`internal/daemon/usage.go` |
+| 终端侧栏 | [侧栏投影与操作目标](internal/tui/AGENTS.md#侧栏投影与操作目标) | `internal/tui/sidebar/`（规则）、`internal/tui/sidebar_projection.go`（行与目标）、`internal/tui/render/`（布局与命中） |
 | 终端与浏览器 | [使用指南](docs/guide.md)、[Web 开发](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
 | 测试与发布 | [测试指南](docs/testing.md)、[贡献指南](CONTRIBUTING.md) | `Makefile`、`tests/`、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
 

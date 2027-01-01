@@ -8,9 +8,17 @@
 - **有序 RPC 与代次**：调用经 `Model.call` → `client.Client.Ordered`（[conn.go](conn.go)）与事件按线序回到 `Model.Update` → `receive`（[receive.go](receive.go)）/`succeeded`（[response.go](response.go)）；`wireMsg` 核对 `generation`，`dropConnection` 递增代次并保留原 `operationId` 供只读查账（`queryOperations`）。
 - **投影与渲染净化**：`historyDisplayItems`（[transcript_projection.go](transcript_projection.go)）在不改 `tab.snapshot.Items` 原位占位符的前提下叠加 `echoes` 与加载提示，交由 `render.TranscriptCache`（[render/transcript_cache.go](render/transcript_cache.go)）复用布局；不可信文本先经 `render.Clean`（[render/render.go](render/render.go)）净化。
 
+## 侧栏投影与操作目标
+
+- **先确定主机和身份**：[active.go](active.go) 的 `setLive`、`mergeLive` 维护发现状态；[sessions.go](sessions.go) 的 `sessionRef.match` 仅在同一主机内比较。双方都有逻辑 ID 时结果即定，否则只传可信句柄或路径。`historyKey` 用于索引，不代替匹配。
+- **再组装一份行与目标**：[sidebar_projection.go](sidebar_projection.go) 的 `sideChoices` 为每个主机构造临时 `sideSource`，`sideMatch` 优先逻辑 ID，`history` 标记已绑定的实时行，`extras` 补未列出的活动或本地输入。仅工作区提供历史和项目操作。每个 `sideItem` 始终携带绘制行与目标；`sidebarSessions` 只滤掉控制行，不能用屏幕行号做数字快捷键索引。
+- **修改规则而非控制器**：[sidebar/merge.go](sidebar/merge.go) 合并已匹配的摘要，[sidebar/activity.go](sidebar/activity.go) 汇总子任务状态，[sidebar/order.go](sidebar/order.go) 按发送时间排序并保持未确认任务的发现顺序；无发送记录的历史先走 [threads.Order](threads/threads.go)。首发回执能否参与排序仍由 [sidebar.go](sidebar.go) 的 `pendingFirstSendAt` 判断。
+- **分组不改游标**：[sidebar/groups.go](sidebar/groups.go) 的 `GroupRoot` 优先已记录的归属，再按目录精确匹配，不做祖先匹配。[sidebar_groups.go](sidebar_groups.go) 的 `groupRecent` 过滤展示行；[recent_pages.go](recent_pages.go) 的 `mergeSessionPage` 按原始页推进游标。
+- **命中与保密**：[sidebar.go](sidebar.go) 的 `sideHit` 复用 [render.SidebarRowActionAt](render/sidebar_history.go)，鼠标和键盘共用 `runSide`。已归档父会话只可显示中性的待答子任务入口；[sidebar_tooltip.go](sidebar_tooltip.go) 的 `tooltipTarget` 必须按当前投影复核，不能凭旧行身份恢复标题或管理按钮。
+
 ## 高频任务与测试入口示例（非穷举）
 
-在**仓库根目录**替换 `RUN` 运行下表过滤词（标注 `PKG=./internal/tui/render` 的行须同步改 `PKG`）：
+在**仓库根目录**替换 `RUN` 运行下表过滤词（表中另标 `PKG` 的行须同步更换包路径）：
 
 ```sh
 make test PKG=./internal/tui RUN=TestUnknownFirstObservedByReceiptLookup
@@ -20,7 +28,9 @@ make test PKG=./internal/tui RUN=TestUnknownFirstObservedByReceiptLookup
 | --- | --- | --- |
 | 连接、快照补丁与重连恢复 | [conn.go](conn.go)（`call`、`dropConnection`）、[receive.go](receive.go)（`event`、`snapshotChanged`） | `TestReconnectAndRestartReopenByLogicalID` |
 | 回执排序、发送门禁与只读查账 | [operations.go](operations.go)（`submitStep`、`queryOperations`）、[drafts.go](drafts.go)（`create`） | `TestUnknownFirstObservedByReceiptLookup`、`TestRoutedReceiptOrderingAndSendGate` |
-| 侧栏投影、分页与子任务状态 | [sidebar_projection.go](sidebar_projection.go)（`sideLive`、`sideMatch`） | `TestUnifiedSidebar` |
+| 侧栏规则（`PKG=./internal/tui/sidebar`） | [sidebar/](sidebar/)（`SortWorking`、`MergeHistory`、`GroupRoot`、`Activity`） | `TestSortWorking`、`TestMergeHistory`、`TestGroupRoot`、`TestChildActivity` |
+| 侧栏身份、首发与分页 | [sidebar_projection.go](sidebar_projection.go)（`sideLive`、`sideChoices`）、[sidebar_groups.go](sidebar_groups.go)（`groupRecent`） | `TestSidebarSourceHistory`、`TestUnifiedSidebar`、`TestSidebarGroupPages` |
+| 刷新后的焦点、点击与隐藏操作 | [sidebar.go](sidebar.go)（`restoreSideFocus`、`runSide`）、[sidebar_tooltip.go](sidebar_tooltip.go)（`tooltipClick`） | `TestSidebarRefreshTargets`、`TestSidebarArchivedTooltipRefresh` |
 | 多主机切换与后台监听 | [daemon_switch.go](daemon_switch.go)（`parkScope`、`sidebarScope`）、[daemon_watch.go](daemon_watch.go)（`startWatch`） | `TestDaemonSwitch` |
 | 斜杠命令与快捷键注册/分发 | [commands.go](commands.go)（`builtins`、`slash`）、[keys.go](keys.go)（`key`）、[config/defaults.json](config/defaults.json) | `TestSlashCompletionAndDispatch`、`TestHelpUsesEffectiveKeys` |
 | 窗口历史与按需分块读 | [history_window.go](history_window.go)（`deferredIntent`、`previousHistory`） | `TestHistoryWindow` |
