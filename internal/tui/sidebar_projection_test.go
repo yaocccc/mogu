@@ -562,6 +562,37 @@ func TestUnifiedSidebarFocusAndShortcuts(t *testing.T) {
 	}
 }
 
+func TestSidebarRefreshTargets(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := wideFixture(t)
+		m.projects = []proto.Project{{Cwd: "/closed"}, {Cwd: "/project"}}
+		m.opts.SidebarByProject = true
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].key}
+		m.recent = []proto.SessionSummary{
+			{LogicalID: "hidden", Title: "Collapsed", Cwd: "/closed", LastUserAt: 50},
+			{LogicalID: "a", Title: "Alpha", Cwd: "/project", LastUserAt: 20},
+			{LogicalID: "b", Title: "Beta", Cwd: "/project", LastUserAt: 10},
+		}
+		y := historyY(m, "a")
+		m.sideFocus, m.choice = true, sessionChoice(m, 1)
+		refreshed := slices.Clone(m.recent)
+		refreshed[2].LastUserAt = 30
+		m.mergeRecent(nil, request{}, proto.SessionsListResult{Sessions: refreshed})
+		if m.choice != sessionChoice(m, 0) || !strings.Contains(rowsOf(m)[y], "Beta") {
+			t.Fatal("the refreshed first row and focus should both follow Beta")
+		}
+		if mouse {
+			clickAt(t, m, 3, y)
+		} else {
+			press(t, m, key('1', tea.ModCtrl))
+		}
+		if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "b" {
+			t.Fatalf("mouse=%t: opened %+v instead of displayed Beta", mouse, opened)
+		}
+		wantSubscription(t, d, "b")
+	}
+}
+
 func TestUnifiedSidebarPreviewExceptions(t *testing.T) {
 	m, _ := wideFixture(t)
 	for i := range 8 {
@@ -869,6 +900,7 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 
 	t.Run("a retained echo does not keep an ended turn working", func(t *testing.T) {
 		m, _ := wideFixture(t)
+		m.recent = []proto.SessionSummary{{LogicalID: "prior", LastUserAt: 10}}
 		draft := m.cur
 		input := &echo{text: "hello", draft: "hello"}
 		draft.sending, draft.echoes = true, []*echo{input}
@@ -883,10 +915,22 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		if got := m.cardStatus(draft); got != "working" {
 			t.Fatalf("accepted before working patch: %s", got)
 		}
+		if got := activeIDs(m); !slices.Equal(got, []string{"new", "prior"}) {
+			t.Fatal("missing first send", got)
+		}
+		late := op
 		op.Reason, op.Seq = "terminal_unknown", 2
 		m.operationUpdate(draft, op)
 		if got := m.cardStatus(draft); got != "idle" {
 			t.Fatalf("ended turn: %s", got)
+		}
+		m.operationUpdate(draft, late)
+		if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || m.cardStatus(draft) != "idle" {
+			t.Fatal("a late acceptance promoted an ended turn", got)
+		}
+		m.recent = append(m.recent, proto.SessionSummary{LogicalID: "new", LastUserAt: 20})
+		if got := activeIDs(m); !slices.Equal(got, []string{"new", "prior"}) {
+			t.Fatal("confirmed send did not replace the fallback", got)
 		}
 	})
 
