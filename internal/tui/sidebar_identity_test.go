@@ -40,6 +40,32 @@ func TestSidebarIdentityPrecedence(t *testing.T) {
 	}
 }
 
+func TestSidebarDiscoveryAliases(t *testing.T) {
+	// A live card awaiting a durable ID may bind by handle, never by file.
+	x := &tab{file: "/file", session: "reused", summary: &proto.SessionInfo{}}
+	m := &Model{summaries: []*tab{x}}
+	if m.takeSummary(recentTarget{file: x.file, session: "different"}) != nil {
+		t.Fatal("file alone took a discovery card")
+	}
+	x.logicalID = "old"
+	if m.takeSummary(recentTarget{logicalID: "other", session: x.session}) != nil {
+		t.Fatal("reused handle took a different logical session")
+	}
+	if m.takeSummary(recentTarget{logicalID: x.logicalID, session: "new"}) != x || len(m.summaries) != 0 {
+		t.Fatal("durable session did not absorb its own card")
+	}
+
+	// The same process may reuse a handle. Neither that handle nor the
+	// shared filename can rebind the old tab.
+	m.tabs = []*tab{x}
+	x.summary = nil
+	live := proto.SessionInfo{LogicalID: "other", Session: x.session, File: x.file, Status: proto.StatusWorking}
+	m.mergeLive(&m.daemonScope, []proto.SessionInfo{live}, true, true)
+	if len(m.tabs) != 2 || m.tabs[0] != x || x.logicalID != "old" || m.tabs[1].logicalID != "other" || m.tabs[1].summary == nil {
+		t.Fatal("conflicting logical sessions merged", m.tabs)
+	}
+}
+
 func TestSidebarFocusIdentity(t *testing.T) {
 	a := sideItem{scope: &daemonScope{key: "one"}, tab: &tab{}, entry: sideEntry{session: "handle"}}
 	b := a

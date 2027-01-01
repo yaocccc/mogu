@@ -114,14 +114,12 @@ func (i sideItem) same(j sideItem) bool {
 	if i.scope.key != j.scope.key {
 		return false
 	}
-	a, b := i.entry, j.entry
-	if a.sum.LogicalID != "" && b.sum.LogicalID != "" {
-		return a.sum.LogicalID == b.sum.LogicalID
-	}
-	if i.tab != nil && j.tab != nil {
+	a, b := i.entry.ref(), j.entry.ref()
+	// Before binding, the local tab is stronger than any temporary alias.
+	if (a.id == "" || b.id == "") && i.tab != nil && j.tab != nil {
 		return i.tab == j.tab
 	}
-	return sameFile(a.sum.File, b.sum.File) || a.session != "" && a.session == b.session
+	return a.match(b) != noMatch
 }
 
 func (m *Model) updateSideChoices(update func()) {
@@ -592,13 +590,6 @@ func (s *daemonScope) cardProjectCwd(t *tab) string {
 		}
 	}
 	return ""
-}
-
-func (t *tab) matchesLive(r proto.SessionInfo) bool {
-	if t.logicalID != "" && r.LogicalID != "" {
-		return t.logicalID == r.LogicalID
-	}
-	return t.session != "" && r.Session == t.session || sameFile(t.file, r.File)
 }
 
 func (s *daemonScope) openTitle(t *tab) titleSource {

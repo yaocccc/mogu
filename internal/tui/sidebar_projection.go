@@ -49,19 +49,20 @@ func (i sideItem) keep() bool {
 	return t.unread || t.hasLocalInput() || t.creating || len(t.echoes) > 0 || t.unpublishedID != "" || t.logicalID == "" && t.file == ""
 }
 
-// Match a durable identity first. Files and handles are aliases within a
-// single daemon, never evidence that two different logical IDs are equal.
+func (e *sideEntry) ref() sessionRef {
+	return sessionRef{e.sum.LogicalID, e.sum.File, e.session}
+}
+
+// Take the first durable match even if an alias appeared earlier. Without
+// one, keep the last matching alias in this daemon's discovery order.
 func sideMatch(items []sideItem, id, file, session string) int {
+	want := sessionRef{id, file, session}
 	fallback := -1
 	for n := range items {
-		e := &items[n].entry
-		if id != "" && e.sum.LogicalID != "" {
-			if id == e.sum.LogicalID {
-				return n
-			}
-			continue
-		}
-		if sameFile(file, e.sum.File) || session != "" && session == e.session {
+		switch want.match(items[n].entry.ref()) {
+		case logicalMatch:
+			return n
+		case aliasMatch:
 			fallback = n
 		}
 	}

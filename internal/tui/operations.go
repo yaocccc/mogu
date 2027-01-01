@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
-	"path/filepath"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -14,15 +13,6 @@ import (
 )
 
 func operationID() string { var id [16]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
-func historyKey(id, file string) string {
-	if id != "" {
-		return "logical:" + id
-	}
-	if file != "" {
-		return filepath.Clean(file)
-	}
-	return ""
-}
 
 const actInspectReceipt = "inspect-receipt"
 

@@ -38,11 +38,10 @@ func (m *Model) absorbSummary(t *tab) {
 }
 
 func (m *Model) takeSummary(r recentTarget) *tab {
+	// Discovery can bridge an unbound handle, but a path isn't a live card.
+	want := sessionRef{id: r.logicalID, handle: r.session}
 	i := slices.IndexFunc(m.summaries, func(t *tab) bool {
-		if r.logicalID != "" && t.logicalID != "" {
-			return t.logicalID == r.logicalID
-		}
-		return r.session != "" && t.session == r.session
+		return want.match(sessionRef{id: t.logicalID, handle: t.session}) != noMatch
 	})
 	if i < 0 {
 		return nil

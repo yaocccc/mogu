@@ -47,6 +47,48 @@ func (m *Model) byLogical(id string) *tab {
 
 func sameFile(a, b string) bool { return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b) }
 
+// A history key is for indexing, not alias matching. Handles are temporary
+// and never identify history across a daemon restart.
+func historyKey(id, file string) string {
+	if id != "" {
+		return "logical:" + id
+	}
+	if file != "" {
+		return filepath.Clean(file)
+	}
+	return ""
+}
+
+// Compare only within one daemon. Callers omit aliases they cannot trust
+// (e.g. a watched handle or a failed import's path).
+type sessionRef struct{ id, file, handle string }
+
+type sessionMatch uint8
+
+const (
+	noMatch sessionMatch = iota
+	aliasMatch
+	logicalMatch
+)
+
+func (a sessionRef) match(b sessionRef) sessionMatch {
+	if a.id != "" && b.id != "" {
+		if a.id == b.id {
+			return logicalMatch
+		}
+		return noMatch
+	}
+	if a.handle != "" && a.handle == b.handle || sameFile(a.file, b.file) {
+		return aliasMatch
+	}
+	return noMatch
+}
+
+func (t *tab) matchesLive(r proto.SessionInfo) bool {
+	ref := sessionRef{t.logicalID, t.file, t.session}
+	return ref.match(sessionRef{r.LogicalID, r.File, r.Session}) != noMatch
+}
+
 // addTab appends a local draft tab in cwd.
 func (m *Model) addTab(cwd string) *tab {
 	t := m.allocTab(cwd)
