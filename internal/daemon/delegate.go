@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -463,7 +464,7 @@ func delegateReport(text string) string {
 	if len(text) <= limit {
 		return text
 	}
-	return previewPrefix(text, limit-len("…")-len(marker)) + marker
+	return transcript.Prefix(text, limit-len("…")-len(marker)) + marker
 }
 
 // Only the live primary dispatch reaches this settlement boundary. A steer

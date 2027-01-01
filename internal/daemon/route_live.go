@@ -6,6 +6,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -263,7 +264,7 @@ func (h *handle) trimScrollback(end, size int) int {
 			continue
 		}
 		size -= liveItemBytes(*v)
-		v.Text = previewPrefix(previewSource(v.Text), 1024) + "\n[output truncated]"
+		v.Text = transcript.TruncatedOutput(v.Text)
 		v.Details, v.Images, v.Display = nil, nil, nil
 		if len(v.Arguments) > 4096 {
 			v.Arguments = nil

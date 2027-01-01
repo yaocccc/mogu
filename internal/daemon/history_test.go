@@ -10,10 +10,14 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+const minHistoryBytes = transcript.MinPageBytes
 
 func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes, maxHistoryBytes} {
@@ -45,7 +49,11 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			before = p.ItemBase
 		}
 	}
-	require.That(t, pageBudget(1) == minHistoryBytes && pageBudget(1<<30) == maxHistoryBytes, "unbounded page")
+	var h handle
+	for requested, want := range map[int]int{1: minHistoryBytes, 0: defaultHistoryBytes, 1 << 30: maxHistoryBytes} {
+		w := h.subscribeWindow(&proto.Snapshot{}, proto.SessionRef{MaxBytes: requested})
+		require.That(t, w.budget == want, "unbounded page", requested)
+	}
 }
 
 func TestOlderHistoryPageSize(t *testing.T) {
@@ -274,6 +282,34 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 		got := receiveWindowPatch(t, c)
 		require.That(t, got.WindowReset && got.Items == nil && got.Revision == h.snapshot.Revision, "expected reset")
 	}
+}
+
+func TestWindowDeferredPreviewRoom(t *testing.T) {
+	text := strings.Repeat("x", 1020)
+	items := []view.Item{
+		{ID: "u", Role: "user", Text: text + "界"},
+		{ID: "a", Role: "assistant", Text: "界" + text},
+		{ID: "t", Role: "toolResult", Text: "\x1b[31m<&>\x1b[0m"},
+	}
+	h := handle{snapshot: proto.Snapshot{Items: items}, deferredItems: map[string]session.DeferredItem{
+		"u": {}, "a": {ExtraBytes: 5000}, "t": {ExtraBytes: 10},
+	}}
+	before := marshal(items)
+	want := []view.Item{
+		{ID: "u", Role: "user", DeferredBytes: len(marshal(items[0])), Text: text + "…"},
+		{ID: "a", Role: "assistant", DeferredBytes: len(marshal(items[1])) + 5000, Text: "…" + text},
+		{ID: "t", Role: "toolResult", DeferredBytes: len(marshal(items[2])) + 10, Text: "<&>"},
+	}
+	// Only the spare bytes can be spent, newest first, including JSON escapes.
+	for i := range want {
+		budget := len(marshal(want))
+		page := h.historyPage(len(items), budget, &transcriptWindow{budget: budget})
+		require.That(t, bytes.Equal(marshal(page.Items), marshal(want)), "exact fit", i)
+		want[i].Text = ""
+		page = h.historyPage(len(items), budget-1, &transcriptWindow{budget: budget - 1})
+		require.That(t, bytes.Equal(marshal(page.Items), marshal(want)), "one byte short", i)
+	}
+	require.That(t, bytes.Equal(before, marshal(h.snapshot.Items)), "changed shared snapshot")
 }
 
 func TestWindowLiveDeferredPreviews(t *testing.T) {

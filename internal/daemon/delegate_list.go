@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -51,7 +52,7 @@ func delegateSummary(text string) (string, bool) {
 	if len(text) <= limit {
 		return text, false
 	}
-	return previewPrefix(text, limit-len("…")), true
+	return transcript.Prefix(text, limit-len("…")), true
 }
 
 func (s *Server) listSubagents(ctx context.Context, parent string, in agentList) (subagentList, error) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -574,7 +575,7 @@ func (c workerViewCases) DeferredRunningCard(t *testing.T) {
 	workerExampleContains(t, task, "Long objective text.")
 	w := &transcriptWindow{budget: defaultHistoryBytes, toolDisplay: true, lazyToolDetails: true}
 	marker, n := h.windowItem(0, w.budget, w)
-	require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == h.itemSize(0)+toolDisplayBytes(full), marker.DeferredBytes)
+	require.That(t, n+2 <= w.budget && n == len(marshal(marker)) && marker.DeferredBytes == h.itemSize(0)+transcript.DisplayBytes(full), marker.DeferredBytes)
 	require.That(t, marker.ID == item.ID && marker.Running && marker.ToolID == item.ToolID && marker.ToolName == item.ToolName, marker)
 	require.That(t, marker.Display != nil && string(marshal(marker.Display)) == string(marshal(full)) && marker.Display.Detail == nil, "lost compact card")
 	require.That(t, len(marker.Display.Blocks[0].Rows) == 4 && marker.Display.Blocks[0].Rows[3].Action.ID == rows[3].Action.ID, marker.Display)
