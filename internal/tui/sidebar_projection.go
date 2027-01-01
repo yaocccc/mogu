@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
@@ -36,7 +37,7 @@ func (m *Model) sidebarSessions() []sideItem {
 	return slices.DeleteFunc(m.sideChoices().items, func(i sideItem) bool { return i.row.Kind != "" })
 }
 
-func (i sideItem) active() bool { return i.entry.status == "working" || i.entry.status == "input" }
+func (i *sideItem) active() bool { return i.entry.status == "working" || i.entry.status == "input" }
 
 func (i sideItem) keep() bool {
 	t := i.tab
@@ -275,9 +276,10 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 // thread order for imported rows without a recorded send.
 func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host string) []sideItem {
 	ws := m.sidebarScope()
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(rows))
+	out := make([]sideItem, 0, len(rows))
 	var nodes []threads.Node
-	var history, out []sideItem
+	var history []sideItem
 	for _, h := range rows {
 		if h.DelegatedBy != "" {
 			continue
@@ -323,21 +325,12 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 	return extras
 }
 
-// A first turn may run before its dispatch is confirmed. Its start time
-// (or the pending local echo during setup) is only a display fallback.
-func (i sideItem) sortTime() int64 {
-	if at := i.entry.sum.LastUserAt; at != 0 || !i.active() {
-		return at
+func (i *sideItem) order() sidebar.Order {
+	key := sidebar.Order{ID: i.entry.sum.LogicalID, LastUserAt: i.entry.sum.LastUserAt, Live: i.liveOrder}
+	if key.LastUserAt == 0 && i.active() {
+		key.StartedAt, key.PendingAt = i.entry.workingStartedAt, i.tab.pendingFirstSendAt()
 	}
-	return cmp.Or(i.entry.workingStartedAt, i.tab.pendingFirstSendAt())
-}
-
-func compareLastUser(a, b sideItem) int {
-	x, y := a.sortTime(), b.sortTime()
-	if x == 0 && y == 0 {
-		return 0 // stable history or live order when there is no send record
-	}
-	return cmp.Or(cmp.Compare(y, x), cmp.Compare(a.entry.sum.LogicalID, b.entry.sum.LogicalID))
+	return key
 }
 
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
@@ -433,7 +426,7 @@ func (m *Model) sideChoices() sideChoices {
 			}
 			s.items = append(s.items, sideItem{group: g, row: row})
 			if g.expanded {
-				slices.SortStableFunc(rows, compareLastUser)
+				sidebar.Sort(rows, (*sideItem).order)
 				s.list(rows, ws, g)
 			}
 		}
@@ -446,7 +439,7 @@ func (m *Model) sideChoices() sideChoices {
 				n++
 			}
 			if heading("host:"+host.key, names[host.key], false) {
-				slices.SortStableFunc(other[:n], compareLastUser)
+				sidebar.Sort(other[:n], (*sideItem).order)
 				s.items = append(s.items, other[:n]...)
 			}
 			other = other[n:]
@@ -456,36 +449,26 @@ func (m *Model) sideChoices() sideChoices {
 	history := ws.recentPages.visibleRows(ws.recent)
 	rows := m.sideHistory(live, history, names[ws.key])
 	rows = append(rows, m.sideExtras(live, names[ws.key])...)
-	var sent, unconfirmed, idle []sideItem
 	for n := range other {
 		other[n].liveOrder = len(live) + n
 	}
-	for _, i := range append(rows, other...) {
-		switch {
-		case !i.active():
+	rows = append(rows, other...)
+	working := rows[:0]
+	var idle []sideItem
+	for _, i := range rows {
+		if i.active() {
+			working = append(working, i)
+		} else {
 			idle = append(idle, i)
-		case i.entry.sum.LastUserAt != 0 || i.tab.pendingFirstSendAt() != 0:
-			sent = append(sent, i)
-		default:
-			unconfirmed = append(unconfirmed, i)
 		}
 	}
 	if heading("working", m.tr("In progress", "进行中"), true) {
-		// Insert dated sends without letting working timers reorder the live feed.
-		slices.SortStableFunc(sent, compareLastUser)
-		slices.SortStableFunc(unconfirmed, func(a, b sideItem) int { return cmp.Compare(a.liveOrder, b.liveOrder) })
-		for _, row := range unconfirmed {
-			for len(sent) > 0 && compareLastUser(sent[0], row) < 0 {
-				s.items = append(s.items, sent[0])
-				sent = sent[1:]
-			}
-			s.items = append(s.items, row)
-		}
-		s.items = append(s.items, sent...)
+		sidebar.SortWorking(working, (*sideItem).order)
+		s.items = append(s.items, working...)
 	}
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
-		slices.SortStableFunc(idle, compareLastUser)
+		sidebar.Sort(idle, (*sideItem).order)
 		s.list(idle, ws, sidebarGroup{})
 		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})

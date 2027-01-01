@@ -811,6 +811,15 @@ func TestUnifiedSidebarMixedWorkingOrder(t *testing.T) {
 	if got := activeIDs(m); !slices.Equal(got, []string{"c", "a", "b"}) {
 		t.Fatalf("unrelated confirmed send reordered live work: %v", got)
 	}
+
+	// Publication order can differ from discovery order. The send between
+	// the two timers precedes a, without using b's timer to leapfrog a.
+	m.recent = []proto.SessionSummary{{LogicalID: "b"}, {LogicalID: "a"}, {LogicalID: "c"}}
+	c.LastUserAt = 15
+	m.acceptLive([]proto.SessionInfo{a, b, c})
+	if got := activeIDs(m); !slices.Equal(got, []string{"c", "a", "b"}) {
+		t.Fatalf("send between live timers: %v", got)
+	}
 }
 
 func TestUnifiedSidebarGroupingButton(t *testing.T) {
