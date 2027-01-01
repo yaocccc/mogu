@@ -581,6 +581,59 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	watchClosed(t, v, "watch outlived application")
 }
 
+func TestWatchFormerWorkspaceLatePage(t *testing.T) {
+	m, front := wideFixture(t)
+	m.setLanguage("en")
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
+	owner, remote := modelFixture(t)
+	s := owner.parkScope()
+	var targets []DaemonTarget
+	switchConnect(m, map[string]proto.DaemonInfo{s.url: s.info}, nil, &targets)
+	require.NoError(t, config.AddVerifiedDaemon(s.url, "Build", switchCredential, true))
+	w := &daemonWatch{item: s.item(), online: true, conn: owner.conn}
+	m.workspace, m.parked[s.key], m.watches[s.key] = s, s, w
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	remote.on(proto.MethodSessionsLive, liveRows(child))
+	m.updateParked(s, s.info, []proto.SessionInfo{child})
+	answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Private"})
+	late := m.loadRecent(s, "", "")()
+	wantPages(t, remote, proto.SessionsListParams{ByLastUser: true})
+
+	// The socket remains valid after selecting the guest as workspace.
+	// Its newer ID lookup confirms the old workspace's parent is archived.
+	m.promoteChat()
+	remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+	batch := m.receiveWatch(watchMsg{watch: w, conn: owner.conn, recent: true})().(tea.BatchMsg)
+	m.receiveWatch(watchStep(t, batch[0]))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	want := []string{"Subtask waiting", "Local"}
+	require.That(t, slices.Equal(sessionNames(m), want), sessionNames(m))
+
+	drain(t, m, m.update(late))
+	require.That(t, slices.Equal(sessionNames(m), want), "late workspace page changed visibility", sessionNames(m))
+	require.That(t, !s.recentPages.busy && len(s.recent) == 0, "obsolete page updated the parked cursor chain")
+	move(m, 3, sessionY(m, 0))
+	mustNotContain(t, m, "Private", "Archive", "Delete")
+	noQueuedRequest(t, remote)
+	clickWatchedChild(t, m, remote, s.key)
+	noQueuedRequest(t, front)
+}
+
+func clickWatchedChild(t *testing.T, m *Model, remote *fakeDaemon, key string) {
+	t.Helper()
+	clickAt(t, m, 3, sessionY(m, 0))
+	require.That(t, m.daemonKey() == key && m.cur.logicalID == "child" && m.cur.ready, "click did not open the remote child")
+	var opened []string
+	for _, f := range queued(remote) {
+		if f.Method == proto.MethodSessionOpen {
+			p, err := decode[proto.SessionOpenParams](f.Params)
+			require.NoError(t, err)
+			opened = append(opened, p.LogicalID)
+		}
+	}
+	require.That(t, slices.Equal(opened, []string{"child"}), opened)
+}
+
 func TestWatchStaleRecentParentVisibility(t *testing.T) {
 	for _, scenario := range []string{"parked", "refreshing workspace", "writer left"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -237,6 +237,12 @@ func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
 	if s == nil || m.watches[s.key] != v.watch || !m.currentRecent(s, v.req) {
 		return nil
 	}
+	// A workspace switch can leave the same watch online for live work.
+	// Its old pages must not supersede a newer lookup on that socket.
+	if s != m.workspace {
+		s.cancelRecent()
+		return nil
+	}
 	if v.err != nil {
 		return m.recentFailed(s, v.req, v.err)
 	}
