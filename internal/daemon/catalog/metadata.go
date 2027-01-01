@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -22,7 +23,13 @@ func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.Nat
 	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return ErrConflict
 	}
-	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions l WHERE l.logical_id=? AND l.raw_cwd<>'' AND `+availableNativeRef+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
+	// Only a verified binding can report a delivery fence eligible for reconciliation.
+	err := checkPredicate(ctx, s.rd, true, ErrUnresolved, `SELECT `+mutationSettled+` FROM sessions l
+		WHERE l.logical_id=? AND l.raw_cwd<>'' AND `+availableNativeRef, id, keyID(k), k.Kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConflict
+	}
+	if err != nil {
 		return err
 	}
 	return noUncertainDelivery(ctx, s.rd, id)

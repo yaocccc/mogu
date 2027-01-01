@@ -37,6 +37,7 @@ func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os
 type idleTurnEvidence struct {
 	subagent bool
 	proof    driver.IdleProof
+	instance string
 	key      driver.NativeKey
 	ops      []catalog.Operation
 	outcomes map[string]driver.TurnOutcome
@@ -76,7 +77,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 		return nil
 	}
 	ev := &idleTurnEvidence{
-		subagent: sess.DelegatedBy != "", proof: proof, key: m.Key,
+		subagent: sess.DelegatedBy != "", proof: proof, instance: instance, key: m.Key,
 		ops: ops, outcomes: make(map[string]driver.TurnOutcome),
 	}
 	if policy == driver.BranchEvidence {
@@ -130,7 +131,8 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 		if op.State == "accepted" && out == driver.NoTurnEvidence {
 			continue
 		}
-		if ev.proof.Check() != nil {
+		// A failed open can fence the entire instance during the native read.
+		if ev.proof.Check() != nil || s.blockedRouteWriter(ev.instance, ev.key) {
 			break
 		}
 		n, err := s.index.ResolveTurn(ctx, ev.key, op, out)

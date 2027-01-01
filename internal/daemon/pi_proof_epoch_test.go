@@ -17,7 +17,7 @@ import (
 )
 
 func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
-	for _, test := range []string{"retired", "post_failed", "epoch"} {
+	for _, test := range []string{"retired", "post_failed", "epoch", "cleanup"} {
 		t.Run(test, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HOME", root)
@@ -63,12 +63,16 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			}
 			if test == "post_failed" {
 				close(h.done)
+				h.ops.Wait()
 			} else {
 				select {
 				case cb := <-h.jobs:
-					if test == "retired" {
+					switch test {
+					case "retired":
 						h.retired = true
-					} else {
+					case "cleanup":
+						HoldWriterCleanup(t, h.s, "other")
+					case "epoch":
 						h.routes.epoch++
 						h.routes.nativeMutation.Store(true)
 					}
@@ -78,7 +82,6 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 					t.Fatal("missing callback")
 				}
 			}
-			h.ops.Wait()
 			op, err := idx.Operation(t.Context(), "op")
 			must(err)
 			require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)

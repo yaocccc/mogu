@@ -173,6 +173,8 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `sessions.delete {logicalId}` 删除任一 Pi 实例上的单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。
 
+对于没有打开句柄的 Pi 会话，`sessions.delete` 在确认删除范围后可按冷打开时的规则核验原生历史，结算 `accepted/terminal_unknown` 或解除已 `acknowledged` 的提交围栏。对账不启动写者、不重发输入，也不改写未经确认的 `unknown`。若仍有未决操作，删除会被拒绝，已核实的回执不会回滚。`sessions.deletePreview` 不做对账。
+
 若单原生 Pi 会话的 `.jsonl` 已丢失，仍可用 `sessions.delete` 永久删除该条目。列表中已确认缺失的条目不再提供旧路径，而以 `nativeDelete` 提示按 `logicalId` 删除；归档条目用 `archivedId`。缓存的默认 Pi `file` 必须唯一匹配一条未归档记录才能用于清理缺失条目。原实例须在核实原存储根目录后确认文件缺失。仅凭列表状态、根目录不可用、符号链接、文件替换或权限错误不能判定缺失。若仍有写者或未决操作，即使 `force` 也会拒绝。成功后仅在索引中标记永久删除，保留归属和回执，不删除任何文件。
 
 若要**仅在会话仍归档时删除**，对每个已确认的会话分别发送 `sessions.delete {"archivedId":"…"}`，值取该行的 `logicalId`。不要同时传 `file`、`logicalId` 或 `force`。daemon 会在取得与 `sessions.restore` 相同的互斥预留后复核归档状态；若会话已可见，返回 `unavailable/delete_changed`。原生删除限制与 `deleteAll` 确认要求不变。禁止改用其他寻址方式重试。
@@ -686,7 +688,7 @@ mogud 0.2.1 on myhost (protocol 17)
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.webBundle`](#android-web-更新)、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`delegatedAt`、`omitArchived`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create`（`branchHead`、`overwriteBranchHead`） |
-| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
+| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（Pi 冷读对账、`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
@@ -891,6 +893,8 @@ Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200
 Since protocol 15, `SessionInfo` and `SessionSummary` no longer return a combined `name`. They always include `indexName` (the indexed alias, including a delegated session’s initial `title`), `nativeName` (the known native name), and `title`, with empty strings for missing values. Native renames update `nativeName` without overwriting or clearing `indexName`. `mogud` chooses `title` from `indexName`, then `nativeName`, then the first visible user message with text. Only the message fallback collapses whitespace and is limited to 100 Unicode code points including the ellipsis. Clients display `title` directly or a localized placeholder if empty. In history lists, `firstMessage` is a separate search preview. Reconnecting does not replay offline native renames.
 
 `sessions.delete {logicalId}` deletes a single native Pi history on any Pi instance; `nativeDelete` signals this option on rows without `file`. The hint describes the session type, not readiness. Neither `file` nor `logicalId` deletion can force past a busy run or unresolved operations. Refusal stops nothing: it may return `busy` or `unavailable` (for example `writer_busy` or `native_mutation_unavailable`). Deletion requires confirmation that the attached writer is idle. Deleting the default Pi instance’s single native session by `logicalId` or `file` checks the exact member, file identity, outstanding operations and writer idleness.
+
+For a Pi session with no open handle, `sessions.delete` may verify native history after confirming the deletion scope, using the same rules as a cold open to settle `accepted/terminal_unknown` or lift an `acknowledged` submit fence. Reconciliation never starts a writer, resends input or changes an unacknowledged `unknown`. Remaining unresolved operations block deletion without rolling back verified receipts. `sessions.deletePreview` does not reconcile operations.
 
 `sessions.delete` can permanently remove an entry for a single native Pi session whose `.jsonl` is missing. For a confirmed missing session, the list omits the old path and signals deletion by `logicalId` with `nativeDelete`. Use `archivedId` for a still-archived session. A cached `file` for the default Pi instance can clear a missing entry only if it uniquely identifies an unarchived session. The original instance must verify the original storage root and confirm the file is absent. A list status, an unreachable root, a symlink, a replacement file or a permission error is not proof of absence. A writer or outstanding operation blocks deletion even with `force`. Success records permanent deletion in the index, retaining ownership and receipts without deleting any files.
 
@@ -1405,7 +1409,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.webBundle`](#android-web-updates), [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
 | [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `delegatedAt`, `omitArchived`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` (`branchHead`, `overwriteBranchHead`) |
-| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
+| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (Pi cold reconciliation, `deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |

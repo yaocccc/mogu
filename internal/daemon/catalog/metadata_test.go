@@ -23,6 +23,25 @@ func TestMultiBackendPiMutationConfirmation(t *testing.T) {
 	require.That(t, err == nil && got.Name == "pure Pi" && !got.Hidden, got, err)
 }
 
+func TestNativeMutationOnlyReconcilesVerifiedBinding(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	m := native("root", "native", "/work")
+	m.Key.Kind = "pi"
+	row := observe(t, s, "pi", m)
+	stageTestTurn(t, s, Operation{ID: "op", LogicalID: row.ID, Route: "pi", Intent: "next"}, "input", "receipt")
+	require.NoError(t, s.RecoverOperations(ctx))
+	require.That(t, s.CheckNativeMutation(ctx, row.ID, m.Key) == ErrUnresolved, "lost delivery fence")
+	wrong := m.Key
+	wrong.Discriminator = "other"
+	require.That(t, s.CheckNativeMutation(ctx, row.ID, wrong) == ErrConflict, "accepted another file")
+	for _, set := range []string{"availability='missing'", "availability='available',raw_cwd=''"} {
+		_, err := s.db.ExecContext(ctx, `UPDATE sessions SET `+set+` WHERE logical_id=?`, row.ID)
+		require.NoError(t, err)
+		require.That(t, s.CheckNativeMutation(ctx, row.ID, m.Key) == ErrConflict, set)
+	}
+}
+
 func TestNativeMutationRequiresKnownCWD(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")

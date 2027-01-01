@@ -276,6 +276,13 @@ export function deletionPending(row: SessionRef): boolean {
   return false
 }
 
+function nativeMutationRefusal() {
+  return t(
+    'Cannot safely delete. Check this session and its subagents for running tasks, unresolved sends or unreadable native history.',
+    '无法安全删除。请检查会话和子会话是否仍在运行、是否有待确认的发送结果，以及原生历史是否可读。',
+  )
+}
+
 function deletionUnknown() {
   return t(
     'Deletion outcome unknown. Check native history before retrying. If writes to this session remain blocked, you may need to restart mogud after active tasks finish.',
@@ -339,6 +346,10 @@ function deleteFailed(target: SessionTarget, e: unknown, cascade = false) {
     toast('warning', t('This session cannot be permanently deleted. It is still archived.', '此会话无法永久删除，仍保留在已归档中。'))
     return
   }
+  if (isMoguError(e) && e.code === Codes.Unavailable && e.reason === 'native_mutation_unavailable') {
+    toast('warning', nativeMutationRefusal())
+    return
+  }
   if (isMoguError(e) && e.code === Codes.Unavailable && ['delete_changed', 'delete_partial', 'delete_unknown'].includes(e.reason)) {
     daemon.historyVersion++
     if (e.reason === 'delete_unknown') toast('error', deletionUnknown())
@@ -389,8 +400,9 @@ function archiveRefusal({ code, reason }: MoguError): string {
     case 'delete_referenced':
     case 'logical_session_required':
       return t('The backend does not allow permanent deletion of this history.', '后端不允许永久删除此历史。')
-    case 'native_owner_unavailable':
     case 'native_mutation_unavailable':
+      return nativeMutationRefusal()
+    case 'native_owner_unavailable':
       return t('Native deletion is unavailable. Check the owning backend.', '原生删除不可用，请检查会话所属后端。')
     default:
       return t('Check the remaining history before retrying.', '请核查剩余历史后再试。')

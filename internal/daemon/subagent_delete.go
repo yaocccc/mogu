@@ -213,14 +213,21 @@ func (s *Server) runDeletionGroup(ctx context.Context, group []*sessionDeletion)
 			}
 		}
 	}()
-	for i, p := range group {
-		c, err := s.prepareLogicalMutation(ctx, p.ID, p.missing, p.check)
-		if err != nil {
-			return err
-		}
-		commits[i] = c
-		if err := p.run(c, true); err != nil {
-			return err
+	// Preflight unopened members before admission can close an idle writer.
+	// Keep the original child-first order for removal.
+	for _, unopenedOnly := range []bool{true, false} {
+		for i, p := range group {
+			if commits[i].finish != nil || unopenedOnly && s.recoveryHandle(p.ID) != nil {
+				continue
+			}
+			c, err := s.prepareLogicalMutation(ctx, p.ID, p.missing, p.check)
+			if err != nil {
+				return err
+			}
+			commits[i] = c
+			if err := p.run(c, true); err != nil {
+				return err
+			}
 		}
 	}
 	// Discovery can change availability even while opens and submits are

@@ -251,10 +251,15 @@ func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) 
 	if err != nil {
 		return catalog.Logical{}, catalog.NativeRef{}, err
 	}
-	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {
-		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("native_mutation_unavailable")
+	if !s.mutationWriterBlocked(member) {
+		// A cold delivery fence gets a native evidence check under the logical
+		// reservation, after confirmation. Never wait out a live writer here.
+		err = s.index.CheckNativeMutation(ctx, row.ID, member.Key)
+		if err == nil || errors.Is(err, catalog.ErrUnresolved) && s.openTargetHandle(row.ID, file) == nil {
+			return row, member, nil
+		}
 	}
-	return row, member, nil
+	return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("native_mutation_unavailable")
 }
 
 func (s *Server) previewDeleteFile(ctx context.Context, v proto.SessionsDeleteParams) (proto.SessionsDeletePreviewResult, error) {
