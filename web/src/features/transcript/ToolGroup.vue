@@ -73,7 +73,7 @@ provide(TOOL_FOLD_KEY, fold)
 <template>
   <div
     class="my-2"
-    :class="items.length > 1 && 'overflow-hidden rounded-tool border border-line bg-surface'"
+    :class="items.length > 1 && 'overflow-hidden rounded-tool border border-frame bg-tile'"
     data-testid="tool-group" :data-count="items.length"
   >
     <ToolRow v-if="items.length === 1" :item="items[0]" :row-id="rows[0].id" :grouped="false" :tab="tab" :session="session" :readonly="readonly" @pin="pin(rows[0].id, $event)" />

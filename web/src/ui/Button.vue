@@ -19,13 +19,13 @@ withDefaults(
     :type="type"
     :disabled="disabled"
     :title="title"
-    class="inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors select-none disabled:opacity-50"
+    class="inline-flex items-center justify-center gap-1.5 rounded-button font-medium transition-colors select-none disabled:opacity-50"
     :class="[
       size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-9 px-3.5 text-sm',
       variant === 'primary' && 'bg-accent text-on-accent hover:opacity-90',
-      variant === 'secondary' && 'border border-line bg-surface text-fg hover:bg-hover',
+      variant === 'secondary' && 'border border-frame bg-tile text-fg hover:bg-hover',
       variant === 'ghost' && 'text-muted hover:bg-hover hover:text-fg',
-      variant === 'danger' && 'border border-line bg-surface text-danger hover:bg-danger-soft',
+      variant === 'danger' && 'border border-frame bg-tile text-danger hover:bg-danger-soft',
     ]"
   >
     <Icon v-if="icon" :name="icon" :size="size === 'sm' ? 14 : 16" />

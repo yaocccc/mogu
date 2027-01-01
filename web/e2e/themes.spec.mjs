@@ -11,10 +11,16 @@ import { browserFixture, closeSettings, env, open, pickTheme, RoutedWire, send, 
 
 const site = browserFixture()
 
-// Keep in step with src/styles/themes.ts.
+// Expected corner radii (px), in src/styles/themes.ts order.
+const classic = { composer: 23, button: 8 }
+const sharp = { composer: 12, button: 6 }
+const soft = { composer: 18, button: 12 }
+const pill = { composer: 26, button: 22 }
 const THEMES = [
-  'light', 'dark', 'github-light', 'catppuccin-latte', 'solarized-light', 'gruvbox-light', 'rose-pine-dawn',
-  'tokyo-night', 'catppuccin-mocha', 'one-dark', 'github-dark', 'dracula', 'nord', 'gruvbox-dark', 'solarized-dark', 'rose-pine',
+  ['light', classic], ['dark', classic], ['github-light', sharp], ['catppuccin-latte', soft],
+  ['solarized-light', sharp], ['gruvbox-light', pill], ['rose-pine-dawn', soft], ['tokyo-night', soft],
+  ['catppuccin-mocha', soft], ['one-dark', sharp], ['github-dark', sharp], ['dracula', pill],
+  ['nord', sharp], ['gruvbox-dark', pill], ['solarized-dark', sharp], ['rose-pine', soft],
 ]
 
 const html = (page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme, palette: document.documentElement.dataset.palette }))
@@ -49,9 +55,24 @@ async function appearanceFits(page) {
   })
 }
 
+async function checkGrid(grid, columns) {
+  const cells = await grid.getByTestId('theme-list').locator('[role="radio"]').evaluateAll(els => els.map(el => {
+    const r = el.getBoundingClientRect()
+    const name = el.querySelector('[data-testid="theme-name"]')
+    const label = name.getBoundingClientRect()
+    const cut = name.scrollWidth > name.clientWidth || label.left < r.left || label.right > r.right ||
+      label.top < r.top || label.bottom > r.bottom
+    return { name: name.textContent, top: Math.round(r.top), cut }
+  }))
+  assert.equal(cells.filter(c => c.top === cells[0].top).length, columns, 'themes per row')
+  assert.deepEqual(cells.filter(c => c.cut), [], 'theme names fit inside their buttons')
+}
+
 test('the theme chooser is compact, saves each click at once, and System follows the OS', async () => {
   const { context, page, errors } = await site.open()
+  const composerRadius = () => page.getByTestId('composer-box').evaluate(el => getComputedStyle(el).borderRadius)
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
+  assert.equal(await composerRadius(), '23px')
 
   let grid = await openSettings(page)
   // Compact: the whole chooser stays short (it was 586px as a card grid)
@@ -63,13 +84,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   const list = await page.getByTestId('theme-list').evaluate((el) => ({ over: el.scrollHeight - el.clientHeight, flow: getComputedStyle(el).overflowY }))
   assert.ok(list.over <= 0 && list.flow === 'visible', 'theme list scrolls: ' + JSON.stringify(list))
   // Four to a row, no group headings, and no name is cut.
-  const cells = await page.getByTestId('theme-list').locator('[role="radio"]').evaluateAll((els) => els.map((el) => {
-    const r = el.getBoundingClientRect()
-    const n = el.querySelector('[data-testid="theme-name"]')
-    return { top: Math.round(r.top), cut: n.scrollWidth - n.clientWidth }
-  }))
-  assert.equal(cells.filter((c) => c.top === cells[0].top).length, 4, 'four themes per row')
-  assert.ok(cells.every((c) => c.cut <= 0), 'a theme name is cut: ' + JSON.stringify(cells))
+  await checkGrid(grid, 4)
   assert.equal(await page.getByTestId('theme-list').locator('[role="group"]').count(), 0, 'no light/dark groups')
   const fits = await appearanceFits(page)
   assert.ok(fits.ok, 'appearance needs scrolling: ' + JSON.stringify(fits))
@@ -80,8 +95,9 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.keyboard.press('ArrowRight')
   assert.deepEqual(await html(page), { theme: 'light', palette: 'light' })
   await page.keyboard.press('End')
-  assert.deepEqual(await html(page), { theme: THEMES[THEMES.length - 1], palette: THEMES[THEMES.length - 1] })
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-theme-option')), THEMES[THEMES.length - 1])
+  const [last] = THEMES.at(-1)
+  assert.deepEqual(await html(page), { theme: last, palette: last })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-theme-option')), last)
   await page.keyboard.press('Home')
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
   // Pointing at a theme never changes the colours; only a click or the keys do.
@@ -89,10 +105,20 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.waitForTimeout(400)
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' }, 'hover must not preview')
   await page.mouse.move(5, 5)
-  for (const id of THEMES) assert.equal(await grid.locator(`[data-theme-option="${id}"] [data-palette="${id}"]`).count(), 1, 'swatch ' + id)
+  for (const [id] of THEMES) assert.equal(await grid.locator(`[data-theme-option="${id}"] [data-palette="${id}"]`).count(), 1, 'swatch ' + id)
+  // Each miniature uses one third of its theme's button radius.
+  const previewRadii = () => grid.getByTestId('theme-list').locator('[data-palette]').evaluateAll(els =>
+    Object.fromEntries(els.map(el => {
+      const radius = getComputedStyle(el.querySelector('.bg-accent')).borderRadius
+      return [el.dataset.palette, Math.round(parseFloat(radius) * 3)]
+    })),
+  )
+  const radii = await previewRadii()
+  for (const [id, style] of THEMES) assert.equal(radii[id], style.button, id + ' preview')
   await grid.locator('[data-theme-option="nord"]').click()
   assert.deepEqual(await html(page), { theme: 'nord', palette: 'nord' })
   await waitForPalette(page, 'nord')
+  assert.deepEqual(await previewRadii(), radii, 'previews keep their own shape when the page theme changes')
   assert.equal(await grid.locator('[data-theme-option="nord"]').getAttribute('aria-checked'), 'true')
   const nordGrid = await shot(page, 'themes-settings-nord')
   // A click saves at once: there is no Cancel or Done, and closing keeps it.
@@ -105,6 +131,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   grid = await openSettings(page)
   await grid.locator('[data-theme-option="light"]').click()
   await waitForPalette(page, 'light')
+  assert.equal(await composerRadius(), '23px', 'switching back restores the Mogu shape')
   const lightGrid = await shot(page, 'themes-settings-light')
   await grid.locator('[data-theme-option="dracula"]').click()
   await closeSettings(page)
@@ -118,8 +145,10 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.getByTestId('system-light').selectOption('github-light')
   await page.getByTestId('system-dark').selectOption('gruvbox-dark')
   assert.deepEqual(await html(page), { theme: 'system', palette: 'github-light' })
+  assert.equal(await composerRadius(), '12px')
   await page.emulateMedia({ colorScheme: 'dark' })
   await waitForPalette(page, 'gruvbox-dark')
+  assert.equal(await composerRadius(), '26px')
   const systemDark = await shot(page, 'themes-settings-system-dark')
   await closeSettings(page)
   await page.reload()
@@ -142,7 +171,10 @@ test('the theme chooser is compact, saves each click at once, and System follows
   const phoneLight = await shot(page, 'themes-settings-phone-light')
   await grid.locator('[data-theme-option="catppuccin-mocha"]').click()
   await waitForPalette(page, 'catppuccin-mocha')
+  assert.equal(await composerRadius(), '18px')
   const phone = await shot(page, 'themes-settings-phone-mocha')
+  await page.setViewportSize({ width: 320, height: 844 })
+  await checkGrid(grid, 2)
   await closeSettings(page)
   assert.deepEqual(await html(page), { theme: 'catppuccin-mocha', palette: 'catppuccin-mocha' })
   assert.deepEqual(errors, [])
@@ -154,18 +186,25 @@ test('every theme: the main screen', async () => {
   const { context, page, errors } = await site.open()
   await chat(page, 'theme tour')
   const backgrounds = new Set()
-  for (const id of THEMES) {
+  for (const [id, style] of THEMES) {
     await useTheme(page, id)
     const look = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement)
       const toggle = document.querySelector('[data-testid="project-button"] svg, [data-testid="project-setup"] svg')
       const icon = document.querySelector('link[rel="icon"]').href
+      const composer = getComputedStyle(document.querySelector('[data-testid="composer-box"]'))
+      const model = getComputedStyle(document.querySelector('[data-testid="model-button"]'))
       return {
         bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(),
         scroll: s.getPropertyValue('--mg-scroll').trim(), drawn: toggle.getBBox().width > 0,
         favicon: decodeURIComponent(icon).includes(s.getPropertyValue('--mg-accent').trim()),
+        composerRadius: composer.borderRadius, modelRadius: model.borderRadius,
+        composerFill: composer.backgroundColor, modelFill: model.backgroundColor,
       }
     })
+    assert.equal(look.composerRadius, style.composer + 'px', id + ' composer radius')
+    assert.equal(look.modelRadius, (style === classic ? 12 : style.button) + 'px', id + ' model radius')
+    assert.notEqual(look.modelFill, look.composerFill, id + ' model must stand out from the input')
     assert.ok(look.hl && look.scroll, id + ' tokens')
     assert.ok(look.drawn && look.favicon, id + ' grouping icon and tinted favicon')
     backgrounds.add(look.bg)

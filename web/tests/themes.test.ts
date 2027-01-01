@@ -21,8 +21,12 @@ const TOKENS = [
   'success', 'success-soft', 'task-check', 'code', 'user', 'hover', 'selected', 'shadow',
   'hl-keyword', 'hl-string', 'hl-number', 'hl-title', 'hl-type', 'hl-comment',
 ]
-/** Tokens every palette inherits from the shared block (derived from it). */
-const DERIVED = ['scroll', 'selected-fg', 'focus', 'meter', 'meter-track', 'log']
+/** Reset these on every palette so previews never inherit the page's style. */
+const SHARED = [
+  'scroll', 'selected-fg', 'focus', 'meter', 'meter-track', 'log',
+  'button-radius', 'control-radius', 'card-radius', 'bubble-radius', 'tool-radius', 'composer-radius',
+  'sidebar', 'current-mark', 'frame', 'tile', 'composer', 'shadow-soft',
+]
 /** Layout variables (not colors), declared once on :root. */
 const LAYOUT = ['column', 'header-inset', 'transcript-gutter', 'viewport-height', 'viewport-top']
 
@@ -45,7 +49,9 @@ function blocks(text: string): Block[] {
 }
 
 const all = blocks(css)
-const palette = (id: string) => all.find((b) => b.selector.split(',').map((s) => s.trim()).includes(`[data-palette='${id}']`))
+// Style families also match data-palette, but only the color blocks set color-scheme.
+const colors = all.filter((b) => b.decls['color-scheme'])
+const palette = (id: string) => colors.find((b) => b.selector.split(',').map((s) => s.trim()).includes(`[data-palette='${id}']`))
 
 function rgb(color: string): [number, number, number] | null {
   const hex = /^#([0-9a-f]{6})$/i.exec(color)
@@ -95,9 +101,8 @@ describe('themes', () => {
     expect(palette('light')!.selector.startsWith(':root')).toBe(true)
     const fallback = all.find((b) => b.selector === ':root:not([data-palette])')
     expect(fallback?.decls).toEqual(palette('dark')!.decls)
-    // The derived tokens are declared for every palette element.
     const shared = all.find((b) => b.selector === ':root, [data-palette]')
-    for (const k of DERIVED) expect(shared?.decls['--mg-' + k], k).toBeTruthy()
+    for (const k of SHARED) expect(shared?.decls['--mg-' + k], k).toBeTruthy()
     const layout = all.find((b) => b.selector === ':root')
     for (const k of LAYOUT) expect(layout?.decls['--mg-' + k], k).toBeTruthy()
   })
@@ -110,8 +115,8 @@ describe('themes', () => {
     }
     for (const t of THEMES) {
       const v = (k: string) => palette(t.id)!.decls['--mg-' + k]
-      const backs = ['bg', 'panel', 'surface', 'elevated']
-      for (const b of [...backs, 'code', 'user']) need(t.id, 'fg', v('fg'), v(b), 4.5)
+      const backs = ['bg', 'panel', 'surface', 'elevated', 'code']
+      for (const b of [...backs, 'user']) need(t.id, 'fg', v('fg'), v(b), 4.5)
       for (const b of backs) for (const k of ['muted', 'dim', 'accent', 'danger', 'warning', 'success', 'task-check']) need(t.id, k, v(k), v(b), 3)
       const [red, green, blue] = rgb(v('task-check'))!
       expect(green, t.id).toBeGreaterThan(Math.max(red, blue))
@@ -150,7 +155,7 @@ describe('themes', () => {
   })
 
   it('leaves no --mg-* variable used in src undefined', () => {
-    const defined = new Set([...TOKENS, ...DERIVED, ...LAYOUT])
+    const defined = new Set([...TOKENS, ...SHARED, ...LAYOUT])
     // Component-local variables can also be declared inside nested media rules.
     for (const m of css.matchAll(/^\s*--mg-([a-z0-9-]+)\s*:\s*[^;\s]/gm)) defined.add(m[1])
     const used = new Map<string, string>()

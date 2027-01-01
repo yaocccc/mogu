@@ -6,11 +6,9 @@ import { THEMES, type ThemeInfo } from '@/styles/themes'
 import ThemeSwatch from './ThemeSwatch.vue'
 
 /**
- * A compact theme chooser: "System" on one row (with its light and dark
- * themes beside it while chosen), then every theme as a one-line chip in
- * one grid, four to a row (two on phones), all laid out: no groups and no
- * scrolling. A click or the arrow keys apply and save a theme at once.
- * Pointing at a theme never changes the colours.
+ * "System" first (its two selects wrap as needed), then one grid of themes,
+ * four to a row (two on phones), with no groups or scrolling. A click or the
+ * arrow keys apply and save a theme at once. Hovering never changes it.
  */
 const name = (th: ThemeInfo) => t(...th.name)
 const lights = THEMES.filter(th => !th.dark)
@@ -79,11 +77,11 @@ const chip = (on: boolean) =>
           </span>
           <span class="truncate">{{ t('System', '跟随系统') }}</span>
         </button>
-        <div v-if="ui.theme === 'system'" class="flex w-full min-w-0 items-center gap-2 px-1 pb-1 text-xs text-muted sm:w-auto sm:flex-1 sm:px-0 sm:pb-0" data-testid="system-themes">
-          <label v-for="dark in [false, true]" :key="String(dark)" class="flex min-w-0 flex-1 items-center gap-1.5">
+        <div v-if="ui.theme === 'system'" class="flex w-full min-w-0 flex-auto flex-wrap items-center gap-2 px-1 pb-1 text-xs text-muted sm:w-auto sm:px-0 sm:pb-0" data-testid="system-themes">
+          <label v-for="dark in [false, true]" :key="String(dark)" class="flex min-w-0 flex-auto items-center gap-1.5">
             <span class="shrink-0">{{ dark ? t('Dark OS', '深色时') : t('Light OS', '浅色时') }}</span>
             <select
-              class="h-8 min-w-0 flex-1 rounded-md border border-line bg-bg px-1.5 text-[13px] text-fg"
+              class="h-8 min-w-0 flex-auto rounded-md border border-line bg-bg px-1.5 text-[13px] text-fg"
               :data-testid="dark ? 'system-dark' : 'system-light'"
               :aria-label="dark ? t('When the system is dark', '系统为深色时') : t('When the system is light', '系统为浅色时')"
               :value="dark ? ui.systemDark : ui.systemLight"
@@ -104,13 +102,13 @@ const chip = (on: boolean) =>
           :aria-label="name(th)"
           :tabindex="ui.theme === th.id ? 0 : -1"
           :data-theme-option="th.id"
-          class="flex h-9 min-w-0 items-center gap-1 rounded-md px-1 text-left text-[13px] transition-colors sm:text-xs"
+          class="flex min-h-9 min-w-0 items-center gap-1 rounded-md px-1 text-left text-[13px] transition-colors sm:text-xs"
           :class="chip(ui.theme === th.id)"
           :title="name(th)"
           @click="pick(th.id)"
         >
-          <ThemeSwatch :palette="th.id" small />
-          <span class="truncate" data-testid="theme-name">{{ name(th) }}</span>
+          <ThemeSwatch :palette="th.id" />
+          <span class="min-w-0" data-testid="theme-name">{{ name(th) }}</span>
         </button>
       </div>
     </div>

@@ -126,7 +126,7 @@ function closed() {
     <template #trigger>
       <button
         type="button"
-        class="flex min-h-7 min-w-0 items-center gap-1 rounded-xl bg-line/20 px-2.5 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:flex-wrap max-md:justify-center max-md:gap-y-0 max-md:rounded-[20px] max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-3 max-md:py-0.5 max-md:text-caption"
+        class="flex min-h-7 min-w-0 items-center gap-1 rounded-model bg-model px-2.5 py-1 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted max-md:min-h-10 max-md:min-w-10 max-md:flex-wrap max-md:justify-center max-md:gap-y-0 max-md:rounded-model-touch max-md:border-[3px] max-md:border-transparent max-md:bg-clip-padding max-md:px-3 max-md:py-0.5 max-md:text-caption"
         :class="open && 'bg-hover text-fg'"
         :disabled="readOnly"
         :title="details"

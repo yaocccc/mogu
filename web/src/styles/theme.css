@@ -19,7 +19,7 @@
  * or dark palette). Any element may carry data-palette: the settings
  * previews render each theme with its own tokens that way.
  *
- * palettes.ts supplies every token below (tests/themes.test.ts checks this
+ * palettes.ts supplies the colors (tests/themes.test.ts checks this
  * and the contrast of text on its backgrounds). Before the app sets
  * data-palette, :root follows the OS between Light and Dark.
  */
@@ -53,8 +53,28 @@
   --color-meter: var(--mg-meter);
   --color-meter-track: var(--mg-meter-track);
   --color-log: var(--mg-log);
+  --color-frame: var(--mg-frame);
+  --color-tile: var(--mg-tile, var(--mg-surface));
+  --color-model: var(--mg-tile, color-mix(in oklab, var(--mg-line) 20%, transparent));
+  --color-composer: var(--mg-composer);
   --shadow-pop: 0 12px 32px -8px var(--mg-shadow), 0 2px 6px -2px var(--mg-shadow);
-  --shadow-soft: 0 1px 2px 0 var(--mg-shadow);
+  --shadow-soft: var(--mg-shadow-soft);
+
+  --radius-control: var(--mg-control-radius);
+  --radius-card: var(--mg-card-radius);
+  --radius-bubble: var(--mg-bubble-radius);
+  --radius-tool: var(--mg-tool-radius);
+  --radius-composer: var(--mg-composer-radius);
+  /* In Mogu these controls each keep their original shape. */
+  --radius-button: var(--mg-button-radius, 0.5rem);
+  --radius-action: var(--mg-button-radius, 9999px);
+  --radius-model: var(--mg-button-radius, 0.75rem);
+  --radius-model-touch: var(--mg-button-radius, 20px);
+  /* Keep existing form fields, menus and dialogs on the same scale. */
+  --radius-md: var(--mg-control-radius);
+  --radius-lg: calc(var(--mg-control-radius) + 0.125rem);
+  --radius-xl: var(--mg-card-radius);
+  --radius-2xl: calc(var(--mg-card-radius) + 0.25rem);
 }
 
 @theme {
@@ -89,13 +109,6 @@
    */
   --spacing-bar: 3.75rem;
   --spacing-row: 2rem;
-  /* Radii: controls and rows, cards and code, message bubbles. */
-  --radius-control: 0.375rem;
-  --radius-card: 0.75rem;
-  --radius-bubble: 1.625rem;
-  /* Fixed radii keep the corners stable as tools and the composer expand. */
-  --radius-tool: calc(var(--spacing-row) / 2 + 1px);
-  --radius-composer: 1.4375rem;
   /* The "finished while you were away" check (text-status-done): the same green
      in every theme, since it is a signal rather than text. */
   --color-status-done: #22c55e;
@@ -117,6 +130,72 @@
   --mg-meter: var(--mg-muted);
   --mg-meter-track: color-mix(in srgb, var(--mg-fg) 10%, transparent);
   --mg-log: color-mix(in srgb, var(--mg-fg) 86%, var(--mg-code));
+
+  /* Classic: reset on every palette, including previews inside another theme.
+     'initial' lets each control use its own fallback above. */
+  --mg-button-radius: initial;
+  --mg-control-radius: 0.375rem;
+  --mg-card-radius: 0.75rem;
+  --mg-bubble-radius: 1.625rem;
+  --mg-tool-radius: calc(var(--spacing-row) / 2 + 1px);
+  --mg-composer-radius: 1.4375rem;
+  --mg-sidebar: var(--mg-surface);
+  --mg-current-mark: transparent;
+  --mg-frame: var(--mg-line);
+  --mg-tile: initial;
+  --mg-composer: var(--mg-surface);
+  --mg-shadow-soft: 0 1px 2px 0 var(--mg-shadow);
+}
+
+/* Sharp: compact corners and visible outlines. */
+[data-palette^='github-'],
+[data-palette^='solarized-'],
+[data-palette='one-dark'],
+[data-palette='nord'] {
+  --mg-button-radius: 6px;
+  --mg-control-radius: 4px;
+  --mg-card-radius: 8px;
+  --mg-bubble-radius: 10px;
+  --mg-tool-radius: 6px;
+  --mg-composer-radius: 12px;
+  --mg-sidebar: var(--mg-panel);
+  --mg-current-mark: var(--mg-accent);
+  --mg-frame: var(--mg-line-strong);
+  --mg-tile: var(--mg-panel);
+  --mg-shadow-soft: 0 1px 2px color-mix(in srgb, var(--mg-shadow) 45%, transparent);
+}
+
+/* Soft: tonal surfaces, with a faint edge on matching panels. */
+[data-palette^='catppuccin-'],
+[data-palette^='rose-pine'],
+[data-palette='tokyo-night'] {
+  --mg-button-radius: 12px;
+  --mg-control-radius: 10px;
+  --mg-card-radius: 14px;
+  --mg-bubble-radius: 18px 18px 6px 18px;
+  --mg-tool-radius: 11px;
+  --mg-composer-radius: 18px;
+  --mg-sidebar: var(--mg-panel);
+  --mg-current-mark: var(--mg-accent);
+  --mg-frame: var(--mg-selected);
+  --mg-tile: var(--mg-panel);
+  --mg-composer: var(--mg-elevated);
+  --mg-shadow-soft: 0 2px 4px -1px var(--mg-shadow), 0 5px 16px -4px var(--mg-shadow);
+}
+
+/* Pill: fully rounded buttons, stable corners on expanding content. */
+[data-palette^='gruvbox-'],
+[data-palette='dracula'] {
+  /* Round a 44px control fully, but leave room when a long model name wraps. */
+  --mg-button-radius: 22px;
+  --mg-control-radius: 16px;
+  --mg-card-radius: 18px;
+  --mg-bubble-radius: 24px;
+  --mg-composer-radius: 26px;
+  --mg-frame: var(--mg-line-strong);
+  --mg-tile: var(--mg-panel);
+  --mg-composer: var(--mg-elevated);
+  --mg-shadow-soft: 0 2px 6px -2px var(--mg-shadow);
 }
 
 /*

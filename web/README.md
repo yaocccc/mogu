@@ -90,6 +90,8 @@ bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
 
 使用 [`src/styles/theme.css`](src/styles/theme.css) 的语义类而非硬编码颜色：`bg-bg`（页底）、`bg-panel`/`bg-surface`/`bg-elevated`（层级）、`border-line`/`text-fg`/`text-muted`（边线与文字）、`text-accent`/`bg-accent` + `text-on-accent`（链接与主按钮）、`bg-user`（用户消息）、`bg-selected` + `text-selected-fg`（选中行）、`text-danger`/`text-warning`/`text-success`（状态）、`text-task-check`（待办绿勾）、`bg-code` + `font-mono`（代码）。[`src/styles/palettes.ts`](src/styles/palettes.ts) 提供各主题色值：`data-theme` 存偏好，`data-palette` 选生效色板（含预览）。
 
+`theme.css` 按 `data-palette` 为主题分配控件风格，跟随系统时也随实际色板切换。组件用 `rounded-button`、`rounded-control`、`rounded-card`、`border-frame` 和 `bg-tile` 等语义类，不按主题 ID 分支。
+
 ---
 
 ## English
@@ -181,3 +183,5 @@ For static hosting, serve only `dist/`; no service URL is baked in at build time
 #### Design tokens
 
 Use semantic utilities in [`src/styles/theme.css`](src/styles/theme.css) instead of hard-coded colors: `bg-bg` (page), `bg-panel`/`bg-surface`/`bg-elevated` (layers), `border-line`/`text-fg`/`text-muted` (borders & text), `text-accent`/`bg-accent` + `text-on-accent` (links & primary actions), `bg-user` (user bubbles), `bg-selected` + `text-selected-fg` (selected rows), `text-danger`/`text-warning`/`text-success` (status), `text-task-check` (completed task check), `bg-code` + `font-mono` (code). [`src/styles/palettes.ts`](src/styles/palettes.ts) supplies per-theme values: `data-theme` stores preference, `data-palette` sets active colors (including previews).
+
+`theme.css` also uses `data-palette` to style controls, so System follows the resolved palette. Use semantic utilities such as `rounded-button`, `rounded-control`, `rounded-card`, `border-frame` and `bg-tile` rather than branching on theme IDs in components.
