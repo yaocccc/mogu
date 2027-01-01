@@ -156,6 +156,61 @@ func TestRecentButtons(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarPagerFocusDuringLiveInsert(t *testing.T) {
+	m, d := wideFixture(t)
+	m.openedLive = true
+	m.mergeRecent(nil, request{}, recentPage(0, "second"))
+	m.recentPages.expanded = true
+	m.sideFocus, m.choice = true, m.sideChoices().last()
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, ""), nil))
+
+	working := []proto.SessionInfo{{LogicalID: "a", Session: "one", Status: proto.StatusWorking}}
+	drain(t, m, m.acceptLive(working))
+	require.That(t, m.choice == m.sideChoices().last(), "live insert moved focus from Load more", m.choice)
+	load := m.sidebarKey("enter")
+	require.That(t, load != nil && m.recentPages.busy, "Enter did not start paging")
+	working = append(working, proto.SessionInfo{LogicalID: "b", Session: "two", Status: proto.StatusWorking})
+	drain(t, m, m.acceptLive(working))
+	require.That(t, m.choice == m.sideChoices().last(), "busy pager lost focus", m.choice)
+	drain(t, m, load)
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "second"})
+	require.That(t, m.sideFocus && m.choice == sessionChoice(m, len(working)+20), "focus skipped the new page")
+	press(t, m, key(tea.KeyEnter))
+	opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
+	require.That(t, opened.LogicalID == "listed-20", opened)
+	wantSubscription(t, d, opened.LogicalID)
+}
+
+func TestSidebarPagerFocusWaitsForItsGroupTitles(t *testing.T) {
+	m, d := wideFixture(t)
+	m.opts.SidebarByProject = true
+	m.projects = []proto.Project{{Cwd: "/a"}, {Cwd: "/b"}}
+	groups := m.sidebarGroups()[:2]
+	for _, g := range groups {
+		m.opts.ExpandedProjects = append(m.opts.ExpandedProjects, g.Key)
+		m.groupPager(g).expanded = true
+		m.mergeRecent(nil, request{group: g.Key}, proto.SessionsListResult{Next: "more", Sessions: []proto.SessionSummary{
+			{LogicalID: g.Root, Cwd: g.Root, Title: g.Root, LastUserAt: 10},
+		}})
+	}
+	m.sideFocus, m.choice = true, m.sideChoices().last()
+	page := func(n int, title string) {
+		g := groups[n]
+		m.mergeRecent(nil, request{group: g.Key, cursor: "more"}, proto.SessionsListResult{
+			TitlesPending: title == "",
+			Sessions:      []proto.SessionSummary{{LogicalID: g.Root + "-new", Cwd: g.Root, Title: title, LastUserAt: 1}},
+		})
+	}
+	page(0, "A")
+	require.That(t, m.choice == m.sideChoices().last(), "another group's result took focus")
+	page(1, "")
+	require.That(t, m.choice == m.sideChoices().last(), "pending titles took focus")
+	page(1, "B")
+	got := m.sideChoices().items[m.choice-sideList]
+	require.That(t, got.row.Name == "B" && got.entry.sum.LogicalID == "/b-new", "missed newly titled target", got)
+	noQueuedRequest(t, d)
+}
+
 func TestRecentSilentRefreshAfterDeletion(t *testing.T) {
 	m, _ := wideFixture(t)
 	first := recentPage(0, "next")

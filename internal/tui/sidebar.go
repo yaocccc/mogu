@@ -121,10 +121,18 @@ func (m *Model) restoreSideFocus() func() {
 	before := m.sideChoices()
 	n := min(m.choice, before.last()) - sideList
 	item := before.items[n]
+	var pager *recentPager
+	var pages int
+	if item.row.Kind == "pager" {
+		pager = m.sidebarScope().pager(item.group.Key)
+		pages = pager.visiblePages()
+	}
 	return func() {
 		after := m.sideChoices()
-		// Keep the first newly revealed row under the paging control.
-		if item.row.Kind == "pager" && len(after.items) > len(before.items) && after.items[n].listed && after.items[n].group.Key == item.group.Key {
+		// Only this pager revealing a page can transfer focus to a row.
+		// New live work or another group's page can also grow the list.
+		if pager != nil && pager.visiblePages() > pages && len(after.items) > len(before.items) &&
+			after.items[n].listed && after.items[n].group.Key == item.group.Key {
 			m.choice = sideList + n
 			return
 		}

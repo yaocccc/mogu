@@ -102,11 +102,19 @@ func (p *recentPager) refreshingHead() bool {
 	return len(p.pages) > 0 && p.pages[0].retained != nil
 }
 
-func (p *recentPager) waitingStart() int {
-	for _, page := range p.pages {
+// A continuation with pending titles hasn't revealed any new targets yet.
+func (p *recentPager) visiblePages() int {
+	for n, page := range p.pages {
 		if page.waiting {
-			return page.start
+			return n
 		}
+	}
+	return len(p.pages)
+}
+
+func (p *recentPager) waitingStart() int {
+	if n := p.visiblePages(); n < len(p.pages) {
+		return p.pages[n].start
 	}
 	return -1
 }
