@@ -140,23 +140,32 @@ class TestPlanUnit(unittest.TestCase):
 
     def test_daemon_feature_packages(self):
         # A change confined to a moved implementation still exercises its
-        # daemon callers under -race and the same dedicated browser suite.
-        for pkg, spec in (("preview", "file-preview"), ("worktree", "worktrees")):
+        # daemon callers under -race and the same dedicated browser suites.
+        for pkg, specs in (
+            ("preview", ("file-preview",)),
+            ("worktree", ("worktrees",)),
+            ("transcript", ("smoke", "tools", "transcript", "worker")),
+        ):
             with self.subTest(pkg=pkg), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 make_fixture(root)
                 path = f"internal/daemon/{pkg}/feature.go"
+                test_path = f"internal/daemon/{pkg}/feature_test.go"
                 write_files(root, {
                     "go.mod": "module example.invalid/features\n\ngo 1.26\n",
                     "internal/daemon/feature.go": f'package daemon\nimport _ "example.invalid/features/internal/daemon/{pkg}"\n',
                     path: f"package {pkg}\n",
+                    test_path: f"package {pkg}\n",
                 })
                 plan = tp.build_plan(root, [{"status": "M", "path": path}], "HEAD")
-                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs"])
+                self.assertTrue(plan["e2e"]["run"])
+                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs" for spec in specs])
                 self.assertEqual({p["pkg"]: p["mode"] for p in plan["go"]["packages"]}, {
                     "./internal/archtest": "test", "./internal/daemon": "test-race",
                     f"./internal/daemon/{pkg}": "test-race",
                 })
+                test_only = tp.build_plan(root, [{"status": "M", "path": test_path}], "HEAD")
+                self.assertFalse(test_only["e2e"]["run"])
 
     def test_go_delete_and_rename_edge_cases(self):
         with tempfile.TemporaryDirectory() as d:
