@@ -141,7 +141,7 @@ class TestPlanUnit(unittest.TestCase):
     def test_daemon_feature_packages(self):
         # A change confined to a moved implementation still exercises its
         # daemon callers under -race and the same dedicated browser suite.
-        for pkg, spec in (("preview", "file-preview"),):
+        for pkg, spec in (("preview", "file-preview"), ("worktree", "worktrees")):
             with self.subTest(pkg=pkg), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 make_fixture(root)

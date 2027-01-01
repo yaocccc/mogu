@@ -30,7 +30,7 @@ type rule struct {
 func adapterRule(pkg string, kinds []string) rule {
 	deny := []string{
 		catalogPath, daemonPath + "execution", pluginPath, daemonPath + "handoff", daemonPath + "toolview",
-		daemonPath + "preview",
+		daemonPath + "preview", daemonPath + "worktree",
 	}
 	if pkg != backendPath {
 		for _, kind := range kinds {
@@ -70,6 +70,7 @@ var rules = []rule{
 	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
 	{From: module + "/internal/version", Allow: []string{}, Reason: "the project version is shared by both commands and independent of application packages"},
 	{From: daemonPath + "preview", Allow: []string{}, Reason: "file preview validates local data without sessions or wire types"},
+	{From: daemonPath + "worktree", Allow: []string{}, Reason: "Git worktree operations validate checkouts and branches without sessions or wire types"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	{From: daemonPath + "toolview", Allow: []string{module + "/internal/view", daemonPath + "backend/tooldefs"}, Reason: "resolved tool presentations need only immutable display data and declarations"},
 	{From: daemonPath + "backend/tooldefs", Allow: []string{}, Reason: "embedded declarations cannot depend on an adapter"},
