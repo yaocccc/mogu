@@ -240,7 +240,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	now := time.Now()
 	if !p.hidden {
 		m.updateSideChoices(func() {
-			m.listedVisible(v.Sessions)
+			m.listedPage(v)
 			m.hydrateTitles(m.summaries, v.Sessions)
 		})
 	}

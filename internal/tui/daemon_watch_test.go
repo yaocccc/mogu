@@ -581,6 +581,60 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	watchClosed(t, v, "watch outlived application")
 }
 
+func TestWatchParentVisibility(t *testing.T) {
+	m, front := wideFixture(t)
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
+	remote, url := newFakeDaemon(t)
+	c, err := client.Dial(m.ctx, url, harnessCredential)
+	require.NoError(t, err)
+	defer c.Close()
+	s := &daemonScope{key: url, url: url, watchOnly: true, cards: map[*tab]parkedCard{}}
+	w := &daemonWatch{item: s.item(), online: true, conn: c}
+	m.parked[url], m.watches[url] = s, w
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	m.updateParked(s, proto.DaemonInfo{StartedAt: 1}, []proto.SessionInfo{child})
+	change := watchMsg{watch: w, conn: c, recent: true}
+	lookup := proto.SessionsListParams{LogicalIDs: []string{"owner"}}
+	refresh := func(list proto.SessionsListResult) {
+		t.Helper()
+		remote.on(proto.MethodSessionsList, fixedReply(list, nil))
+		cmd := m.receiveWatch(change)
+		require.That(t, w.titleBusy, "change did not revalidate the cached parent")
+		batch, ok := cmd().(tea.BatchMsg)
+		require.That(t, ok && len(batch) == 2, "expected a parent lookup alongside the watch")
+		m.receiveWatch(watchStep(t, batch[0]))
+		wantPages(t, remote, lookup)
+	}
+	refresh(proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
+	refresh(proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner"}}, Total: 1, TitlesPending: true})
+	require.That(t, m.sidebarSessions()[0].row.Name == "Remote", "lost a known title while refreshing the same version")
+	refresh(proto.SessionsListResult{Sessions: []proto.SessionSummary{}, Total: 1, Next: "more"})
+	if got := sessionNames(m); !slices.Equal(got, []string{"Remote", "Local"}) {
+		t.Fatal("incomplete lookup changed visibility", got)
+	}
+	refresh(proto.SessionsListResult{Sessions: []proto.SessionSummary{}})
+	if rows := m.sidebarSessions(); len(rows) != 2 || !rows[0].hidden || rows[0].activity.WaitingChild != "child" || rows[1].row.Name != "Local" {
+		t.Fatalf("remote archive leaked or hid the local row: %+v", rows)
+	}
+
+	// A newer hint invalidates parent visibility but must not discard an
+	// unrelated idle card's reply or fetch that card a second time.
+	card := m.addSummary(s, proto.SessionInfo{LogicalID: "idle", Status: proto.StatusIdle}, 1)
+	card.pendingTitle = card.summary
+	answerActive(remote, proto.SessionSummary{LogicalID: "idle", Title: "Fetched"}, proto.SessionSummary{LogicalID: "owner", Title: "Old"})
+	early := watchStep(t, m.watchTitles(s, w))
+	wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"idle", "owner"}})
+	m.receiveWatch(change)
+	follow := m.receiveWatch(early)
+	require.That(t, card.pendingTitle == nil && card.summary.Title == "Fetched", "lost the unrelated idle title")
+	require.That(t, m.sidebarSessions()[0].hidden, "a superseded response exposed the parent")
+	answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Reopened"})
+	m.receiveWatch(watchStep(t, follow))
+	wantPages(t, remote, lookup)
+	require.That(t, m.sidebarSessions()[0].row.Name == "Reopened", sessionNames(m))
+	noQueuedRequest(t, front)
+}
+
 func TestWatchTitlesChunksOver200(t *testing.T) {
 	m, _ := wideFixture(t)
 	life, cancel := context.WithCancel(m.ctx)

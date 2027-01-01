@@ -307,11 +307,11 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 		}
 	}
 	m.updateSideChoices(func() {
-		scope.listedVisible(l.Sessions)
 		var retained []proto.SessionSummary
 		if at >= 0 && l.TitlesPending {
 			retained = p.refreshTitles(*rows, at, l.Sessions)
 		}
+		scope.listedPage(l)
 		hadLater := at >= 0 && at+1 < len(p.pages)
 		var truncated bool
 		at, truncated = mergeSessionPage(&p.pages, rows, at, cursor, l.Next, l.TitlesPending, waitingForTitles(l), l.Sessions)

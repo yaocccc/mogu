@@ -141,7 +141,7 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial,
 			}
 			data = msg.Result
 		} else if msg.Event != proto.EventSessionsLive {
-			// A parked host can own RECENTS or pending startup titles.
+			// A parked host can own recents, off-page parents or pending titles.
 			if msg.Event == proto.EventSessionsChanged && changes {
 				return watchMsg{watch: w, conn: c, info: info, recent: true}
 			}
@@ -176,6 +176,13 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	// Title calls run alongside the event reader; never start a second reader.
 	if v.titles != nil {
 		w.titleBusy = false
+		// Keep unrelated card titles, but let the newer lookup decide
+		// whether each parent is still visible.
+		if w.titleRefresh {
+			for id := range s.parents {
+				delete(v.titles, id)
+			}
+		}
 		m.updateSideChoices(func() { s.updateTitles(s.tabs, v.titles, v.listed) })
 		if w.titleRefresh {
 			w.titleRefresh = false
@@ -239,7 +246,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 			titles = m.watchTitles(s, w)
 		}
 	}
-	changes := s == m.workspace || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
+	changes := s == m.workspace || len(s.parents) != 0 || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
 	return tea.Batch(page, titles, func() tea.Msg { return watchNext(w, v.conn, v.info, false, changes) })
 }
 
@@ -267,7 +274,7 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 		w.titleRefresh = true
 		return nil
 	}
-	tabs := s.missingParents()
+	tabs := s.parentLookups(true)
 	for _, t := range s.tabs {
 		if s.pendingSummaryTitle(t) {
 			tabs[t.logicalID] = t.id
@@ -310,9 +317,16 @@ func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list p
 	}
 	rows := make(titleRows, len(list.Sessions))
 	rows.add(list.Sessions)
-	for _, row := range list.Sessions {
-		if h, ok := s.parents[row.LogicalID]; ok && h.LogicalID == "" && row.DelegatedBy == "" {
-			s.parents[row.LogicalID] = row
+	// Unlike a regular page, a complete indexed lookup accounts for
+	// every requested ID. Never infer a hide from a different batch.
+	for id := range s.parents {
+		if _, ok := requested[id]; !ok {
+			continue
+		}
+		if row := rows[id]; row != nil {
+			s.listedVisible(*row, list.TitlesPending)
+		} else if !s.hasWriter(id) {
+			s.hideUntilListed(id)
 		}
 	}
 	for _, t := range tabs {

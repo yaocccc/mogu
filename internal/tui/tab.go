@@ -434,7 +434,14 @@ func (m *Model) requestTabTitles() tea.Cmd {
 		known.add(p.rows)
 	}
 	known.add(m.recent)
-	missing := make(map[string]int)
+	// Only the refreshed workspace pages confirm current membership.
+	// Fold off-page parents into the existing batched ID lookup.
+	missing := m.parentLookups(true)
+	if len(missing) > 0 {
+		for _, row := range m.recent {
+			delete(missing, row.LogicalID)
+		}
+	}
 	for _, t := range m.tabs {
 		id := t.logicalID
 		if id == "" || m.hidden[id] || t.meta().Hidden || t.isChild() {
@@ -476,10 +483,7 @@ func (m *Model) requestTitles(missing map[string]int) tea.Cmd {
 
 func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 	if r.version != m.historyVersion {
-		// Paging invalidates tab titles, not a lookup for an active parent.
-		if len(m.parents) != 0 {
-			m.updateSideChoices(func() { m.updateTitles(nil, r.titleTabs, list) })
-		}
+		// A newer history refresh also rechecks off-page parents.
 		return
 	}
 	m.updateSideChoices(func() {

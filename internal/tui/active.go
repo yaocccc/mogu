@@ -132,7 +132,7 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 			}
 		}
 		for _, h := range s.recent {
-			if _, ok := parents[h.LogicalID]; ok {
+			if cached, ok := parents[h.LogicalID]; ok && cached.LogicalID == "" {
 				parents[h.LogicalID] = h
 			}
 		}
@@ -147,10 +147,46 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	return false
 }
 
-func (s *daemonScope) missingParents() map[string]int {
+func (s *daemonScope) hasWriter(id string) bool {
+	for i := range s.running {
+		if s.running[i].LogicalID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Only listed rows confirm visibility on a page. An absent ID may
+// simply be on another page or in a different project.
+func (s *daemonScope) listedPage(list proto.SessionsListResult) {
+	for _, row := range list.Sessions {
+		s.listedVisible(row, list.TitlesPending)
+	}
+}
+
+func (s *daemonScope) listedVisible(row proto.SessionSummary, pending bool) {
+	id := row.LogicalID
+	if cached, parent := s.parents[id]; parent {
+		if row.DelegatedBy != "" {
+			return
+		}
+		if pending {
+			retainPageTitle(&row, cached)
+		}
+		s.parents[id] = row
+		if s.hasWriter(id) {
+			return // the live writer owns visibility until it leaves
+		}
+	}
+	delete(s.hidden, id)
+}
+
+// When the index changes, even a known parent may have been archived
+// without a writer to report Hidden in sessions.live.
+func (s *daemonScope) parentLookups(refresh bool) map[string]int {
 	ids := make(map[string]int)
 	for id, row := range s.parents {
-		if row.LogicalID == "" {
+		if row.LogicalID == "" || refresh && !s.hasWriter(id) {
 			ids[id] = 0 // no requesting tab
 		}
 	}
@@ -162,7 +198,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	var cmds []tea.Cmd
 	m.updateSideChoices(func() {
 		if m.setLive(live) && m.conn != nil {
-			cmds = append(cmds, m.requestTitles(m.missingParents()))
+			cmds = append(cmds, m.requestTitles(m.parentLookups(false)))
 		}
 		s := m.activeScope()
 		m.mergeLive(s, live, true, true)

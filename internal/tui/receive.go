@@ -382,13 +382,6 @@ func sameSidebarHistory(a, b []proto.SessionInfo) bool {
 	})
 }
 
-// An ordinary sessions.list row supersedes a cached hide on this host.
-func (s *daemonScope) listedVisible(rows []proto.SessionSummary) {
-	for _, row := range rows {
-		delete(s.hidden, row.LogicalID)
-	}
-}
-
 // Bound automatic window subscriptions, not explicitly opened sessions.
 // Other live work stays visible using sessions.live until selected.
 const maxBackground = 8

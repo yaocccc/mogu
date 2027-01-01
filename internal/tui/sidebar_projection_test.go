@@ -533,6 +533,58 @@ func TestSidebarChildOffPage(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarChildParentVisibilityRefresh(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	child := proto.SessionInfo{LogicalID: "child", Session: "worker", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Private", File: "/private"}
+	lookup := proto.SessionsListParams{LogicalIDs: []string{"owner"}}
+	answerActive(d, owner)
+	drain(t, m, m.acceptLive([]proto.SessionInfo{child}))
+	wantPages(t, d, lookup)
+
+	// An ordinary page missing the parent says nothing about its visibility.
+	page := proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "other", Title: "Other"}}, Next: "more", Total: 3}
+	m.mergeRecent(nil, request{}, page)
+	move(m, 3, historyY(m, "owner"))
+	box, ok := m.sidebarTooltipBox()
+	_, remove := box.actions()
+	if !ok || remove.w == 0 {
+		t.Fatal("off-page parent lost its tooltip")
+	}
+	move(m, remove.x, remove.y)
+	mustContain(t, m, "Private", "Archive", "Delete")
+
+	// A peer archives the writerless parent. Only sessions.changed arrives;
+	// the same first page is returned, but the full ID lookup is now empty.
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SessionsListParams](f.Params)
+		if len(p.LogicalIDs) > 0 {
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil
+		}
+		return page, nil
+	})
+	early := request{version: m.historyVersion, titleTabs: map[string]int{"owner": 0}}
+	drain(t, m, m.update(historyTick(t, m)))
+	m.acceptTabTitles(early, proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}, Total: 1})
+	if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting", "Other"}) {
+		t.Errorf("stale parent after archive: %v", got)
+	}
+	if _, ok := m.sidebarTooltipBox(); ok {
+		t.Error("cached parent still offers management actions")
+	}
+	mustNotContain(t, m, "Private", "Archive", "Delete")
+	wantRefresh(t, d, lookup)
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+	d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child}}, nil))
+	clickAt(t, m, 3, historyY(m, "owner"))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "child" {
+		t.Fatal(opened)
+	}
+	nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+	noQueuedRequest(t, d)
+}
+
 func TestSidebarChildWatch(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
@@ -542,7 +594,7 @@ func TestSidebarChildWatch(t *testing.T) {
 	if !m.updateParked(s, proto.DaemonInfo{StartedAt: 1}, []proto.SessionInfo{child}) {
 		t.Fatal("missing remote lookup")
 	}
-	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
+	s.updateTitles(nil, s.parentLookups(false), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
 	rows := m.sidebarSessions()
 	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].activity.WaitingChild != "child" || rows[1].row.Name != "Local" || rows[1].activity.Active() {
 		t.Fatalf("mixed daemons: %+v", rows)
