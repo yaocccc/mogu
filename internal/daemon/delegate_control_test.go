@@ -859,6 +859,7 @@ func TestDelegateArchive(t *testing.T) {
 	op := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Temporary", "prompt": "check"})
 	e.await(t, op.OperationID, "completed")
 	child := coldEdge(t, e.edgeFixture, op.LogicalID)
+	require.That(t, child.DelegatedAt > 0, child)
 	args := map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}
 	list := func(all bool) string {
 		return stringify(e.tool(t, "list_subagents", map[string]bool{"includeArchived": all}, false).StructuredContent)
@@ -884,6 +885,8 @@ func TestDelegateArchive(t *testing.T) {
 	// Archiving a cold child needs neither a profile nor a writer. The
 	// parent's deletion preview and confirmation still include this child.
 	e.restartParent(t, parent)
+	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent})
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].DelegatedAt == child.DelegatedAt, page)
 	args["operationId"] = next.OperationID
 	before := starts(t, e.root)
 	e.tool(t, "archive_subagent", args, false)

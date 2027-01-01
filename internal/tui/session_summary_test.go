@@ -569,6 +569,38 @@ func TestSessionSummaryTasksReconnect(t *testing.T) {
 	require.That(t, reads == 1, reads)
 }
 
+func TestSessionSummaryTaskOrder(t *testing.T) {
+	m, d := wideFixture(t)
+	focusLive(t, m, d, "p")
+	first := proto.SessionSummary{LogicalID: "z", DelegatedBy: "p", DelegatedAt: 10, Title: "First"}
+	last := proto.SessionSummary{LogicalID: "b", DelegatedBy: "p", DelegatedAt: 20, Title: "Last"}
+	middle := proto.SessionInfo{LogicalID: "a", DelegatedBy: "p", DelegatedAt: 20, Title: "Middle", Session: "ha", Status: proto.StatusWorking}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{last, first}}, nil))
+	toggleSummary(t, m)
+	taskRequest(t, d, "p")
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{middle}})
+	check := func() {
+		t.Helper()
+		_, a := cellOf(t, m, "First")
+		_, b := cellOf(t, m, "Middle")
+		_, c := cellOf(t, m, "Last")
+		require.That(t, a < b && b < c, a, b, c)
+	}
+	mustContain(t, m, "进行中 Middle")
+	check()
+
+	first.LastUserAt = 30
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{
+		first, last, {LogicalID: "a", DelegatedBy: "p", DelegatedAt: 20, Title: "Middle", LastDispatch: "completed"},
+	}}, nil))
+	event(m, proto.EventSessionsChanged, struct{}{})
+	drain(t, m, m.readSummaryTasks())
+	taskRequest(t, d, "p")
+	event(m, proto.EventSessionsLive, proto.SessionsLive{})
+	mustContain(t, m, "已完成 Middle")
+	check()
+}
+
 func TestSessionSummaryTaskPages(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "p")

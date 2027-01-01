@@ -409,7 +409,7 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 }
 
 func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
-	a.DelegatedBy = lv.DelegatedBy
+	a.DelegatedBy, a.DelegatedAt = lv.DelegatedBy, lv.DelegatedAt()
 	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
 	a.LastUserAt = lv.LastUserAt
 	a.IndexName = lv.Name
@@ -727,7 +727,8 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 		}
 	}
 	h := newHandle(s, file, row.CWD)
-	h.delegatedBy, h.projectCWD = row.DelegatedBy, row.ProjectCWD
+	h.delegatedBy, h.delegatedAt = row.DelegatedBy, row.DelegatedAt()
+	h.projectCWD = row.ProjectCWD
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.nativeRef = m
 	h.modified = row.Activity

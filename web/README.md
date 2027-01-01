@@ -47,6 +47,7 @@ Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`）
 | 主机与关注 | 侧栏左上角、顶栏「切换服务…」或 `/daemon [name]`，刷新重连上次有效服务；编辑服务可开[启动时关注](../docs/configuration.md#启动时关注)（默认关，需持久配对，与终端独立） |
 | 图片与阅读 | 粘贴/拖放/附加 PNG、JPEG、GIF、WebP，合计上限 8 MiB（仅存内存）；上翻自动补载，也可点「加载更早的消息」；点「最新」回到底部，失败点「重新同步」，截断工具点详情 |
 | 归档与面板 | `/resume` →「已归档」点击恢复并打开，**⋯** 仅恢复；顶栏菜单含「交接到其他后端…」；点 [Worker](../docs/tool-views.md#worker-与内置模板) 卡片看详情（`Esc`/「返回」退出） |
+| 子任务 | 在父会话顶栏打开「摘要」→「子任务」。列表按首次派发时间从早到晚排列，状态变化和后续消息不会改变顺序 |
 | 设置与命令 | `/setting` 中「外观」仅限本浏览器，「连接」显示工作区信息，[共享设置](../docs/configuration.md#改哪里何时生效)和 `/reload` 操作**当前对话主机**。斜杠命令同[使用指南](../docs/guide.md#斜杠命令)，另增 `/daemon [name]`、`/setting delegates`（无 `/worktree`、`/summary`、`/quit`） |
 
 **清空与删除风险：** 「清空」会永久删除**所有项目**中支持批量删除的归档会话（含筛选外条目）。删父会话会一并删直属子会话与确认框列出的独占工作树，父会话「删除工作树」默认不勾选；被删工作树中的未提交修改和未跟踪文件无法恢复（[删除规则](../docs/guide.md#归档和删除)）。
@@ -141,6 +142,7 @@ Vite writes to `web/android/app/src/main/assets/public/` (leaving `web/dist/` un
 | Hosts & follow | Top-left switcher, header **Switch daemon…**, or `/daemon [name]`; reload reconnects to the last valid service. Edit a service to enable [Follow on startup](../docs/configuration.md#follow-on-startup) (off by default, needs persistent pairing, separate from TUI) |
 | Images & reading | Paste, drop, or attach PNG/JPEG/GIF/WebP up to 8 MiB total (memory only); scroll up to load history automatically or tap **Load earlier messages**. **Latest** jumps to the bottom, **Retry sync** retries failed sync. Open details for truncated tool previews |
 | Archive & views | `/resume` → **Archived** clicks to restore & open (**⋯** restores only); header menu has **Handoff to backend…**; select a [Worker](../docs/tool-views.md#worker-and-built-in-templates) card for details (`Esc` / **Back** exits) |
+| Subtasks | Open **Summary** → **Subtasks** in the parent session’s header. Tasks appear in order of first delegation, earliest first. Status changes and follow-up messages don’t reorder them |
 | Settings & commands | In `/setting`, **Appearance** stays local. **Connection** shows the workspace. [Shared settings](../docs/configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Slash commands match the [User Guide](../docs/guide.md#slash-commands), adding `/daemon [name]` and `/setting delegates` (no `/worktree`, `/summary`, `/quit`) |
 
 **Clear and deletion risks:** **Clear** permanently deletes eligible archived sessions across **all projects** (even outside your filter). Deleting a parent also removes direct children and exclusive worktrees listed in the confirmation, while the parent's **Delete worktree** checkbox defaults to off; uncommitted changes and untracked files in removed worktrees are lost ([deletion rules](../docs/guide.md#archiving-and-deletion)).

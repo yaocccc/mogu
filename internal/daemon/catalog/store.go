@@ -52,6 +52,15 @@ type Logical struct {
 	ProjectCWD                      string // empty for imported native sessions
 }
 
+// DelegatedAt is fixed when BeginCreate records the child and its parent,
+// before the native session is published or can receive follow-up messages.
+func (l Logical) DelegatedAt() int64 {
+	if l.DelegatedBy == "" {
+		return 0
+	}
+	return l.Created
+}
+
 // MatchesCWD reports whether a native metadata CWD still matches this logical
 // session's recorded directory.
 func (l Logical) MatchesCWD(cwd string) bool {

@@ -27,6 +27,7 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	delegatedBy                               string
+	delegatedAt                               int64
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
 	nativeRef                                 catalog.NativeRef // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
