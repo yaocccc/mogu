@@ -235,6 +235,12 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if p == nil || p.version != r.version {
 		return nil
 	}
+	if p.resumeDirty {
+		// A peer may have archived a row while this page was in flight.
+		// Revalidate the requested cursor before publishing it to either UI.
+		p.resumeDirty = false
+		return m.resumePage(p, r.cursor)
+	}
 	p.resumeBusy = false
 	selected, _ := p.chosen()
 	now := time.Now()
@@ -298,7 +304,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if previous >= 0 {
 		return m.resumePage(p, p.resumePages[previous].cursor)
 	}
-	return m.refreshChangedResume()
+	return nil
 }
 
 // ---- help ----

@@ -585,6 +585,53 @@ func TestSidebarChildParentVisibilityRefresh(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarStaleResumeDoesNotReviveArchivedParent(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Private"}
+	m.recent = []proto.SessionSummary{owner}
+	child := proto.SessionInfo{LogicalID: "child", Session: "worker", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{child}))
+	// Hold the requested page across a peer archive. The busy picker
+	// must recheck its own cursor, not discard earlier pages.
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "more"), nil))
+	p := openProjectResume(t, m, d)
+	p.moveTo(m, 19)
+	m.resumeScrolled(p, 1)
+	early := request{action: actResume, version: p.version, cursor: "more"}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+	drain(t, m, m.update(historyTick(t, m)))
+	wantRefresh(t, d, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	if !p.resumeDirty || !p.resumeBusy || !slices.Equal(sessionNames(m), []string{"Subtask waiting"}) {
+		t.Fatal("archive did not mask the parent before the picker reply", sessionNames(m))
+	}
+	refresh := m.resumeReady(early, proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}, Total: 21})
+	if len(p.options) != 20 || !m.sidebarSessions()[0].hidden {
+		t.Error("superseded picker reply exposed the parent")
+	}
+	mustNotContain(t, m, "Private")
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}, Total: 20}, nil))
+	drain(t, m, refresh)
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "more"})
+	if len(p.options) != 20 || p.selected != 19 || p.resumeBusy {
+		t.Fatal("refresh lost the previous page or its selection", len(p.options), p.selected)
+	}
+	press(t, m, key(tea.KeyEscape))
+	if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting"}) {
+		t.Fatal("stale picker result revived the parent", got)
+	}
+	move(m, 3, historyY(m, "owner"))
+	mustNotContain(t, m, "Private", "Archive", "Delete")
+	if _, ok := m.sidebarTooltipBox(); ok {
+		t.Fatal("archived parent retained a tooltip")
+	}
+	clickAt(t, m, 3, historyY(m, "owner"))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "child" {
+		t.Fatal(opened)
+	}
+	wantSubscription(t, d, "child")
+}
+
 func TestSidebarChildWatch(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
