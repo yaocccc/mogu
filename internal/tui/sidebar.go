@@ -27,7 +27,6 @@ type sideState struct {
 type sideEntry struct {
 	sum              proto.SessionSummary
 	session          string // running handle, if any
-	status           string // activity or completion marker
 	backend          string // owning backend instance ID on this daemon
 	name             string
 	workingStartedAt int64
@@ -52,24 +51,6 @@ func (s *daemonScope) backendIdentity(id string) view.BackendIdentity {
 
 func (s *daemonScope) backendShort(id string) string {
 	return line(s.backendIdentity(id).Short)
-}
-
-func runningStatus(s proto.SessionInfo) string {
-	switch {
-	case s.Status == proto.StatusWaiting:
-		return "input"
-	case s.Status == proto.StatusWorking || s.Phase == proto.PhaseStarting:
-		return "working"
-	}
-	return ""
-}
-
-// Archiving hides activity, not a request that needs the user's answer.
-func sidebarStatus(s proto.SessionInfo) string {
-	if s.Hidden && (s.DelegatedBy == "" || s.Status != proto.StatusWaiting) {
-		return ""
-	}
-	return runningStatus(s)
 }
 
 func liveTitle(s proto.SessionInfo) string {
@@ -203,7 +184,7 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 
 func (m *Model) selectSide(i sideItem) tea.Cmd {
 	if i.hidden {
-		return m.openSideTarget(i.scope, recentTarget{logicalID: i.waitingChild, delegatedBy: i.entry.sum.LogicalID})
+		return m.openSideTarget(i.scope, recentTarget{logicalID: i.activity.WaitingChild, delegatedBy: i.entry.sum.LogicalID})
 	}
 	if i.tab != nil && (i.scope != &m.daemonScope || i.tab.summary == nil) {
 		return m.activateCard(i.scope, i.tab)
@@ -270,7 +251,7 @@ func (m *Model) runSide(s sideChoices, choice int, action string) tea.Cmd {
 	i := s.items[choice-sideList]
 	switch action {
 	case "child":
-		return m.openSideTarget(i.scope, recentTarget{logicalID: i.waitingChild, delegatedBy: i.entry.sum.LogicalID})
+		return m.openSideTarget(i.scope, recentTarget{logicalID: i.activity.WaitingChild, delegatedBy: i.entry.sum.LogicalID})
 	case "group":
 		return m.openSidebarGrouping()
 	case "add":
@@ -326,7 +307,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	i := s.items[m.choice-sideList]
 	r := i.row
 	switch {
-	case ch == "right" && i.waitingChild != "":
+	case ch == "right" && i.activity.WaitingChild != "":
 		return m.runSide(s, m.choice, "child")
 	case ch == "g" && r.Grouping, (ch == "right" || ch == "m") && r.Actions:
 		_, inner := m.sideContent()
@@ -364,7 +345,7 @@ func (t *tab) pendingFirstSendAt() int64 {
 }
 
 // cardStatus maps a tab to its sidebar status.
-func (m *Model) cardStatus(t *tab) string {
+func (t *tab) cardStatus() string {
 	meta := t.meta()
 	switch {
 	case t.ready && (meta.Phase == proto.PhaseFailed || meta.Status == proto.StatusError):

@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 // The daemon menu (sidebar footer "● name ›") lists daemons like the project
@@ -99,7 +100,7 @@ func (m *Model) daemonActivity(live []proto.SessionInfo) string {
 		if row.Session == "" {
 			continue
 		}
-		switch sidebarStatus(row) {
+		switch sidebar.VisibleStatus(row) {
 		case "working":
 			working++
 		case "input":

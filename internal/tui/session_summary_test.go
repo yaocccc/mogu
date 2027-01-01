@@ -721,7 +721,7 @@ func TestSessionSummaryArchivedLiveChildren(t *testing.T) {
 			break
 		}
 	}
-	require.That(t, parentRow != nil && parentRow.waitingChild == "arch-wait" && parentRow.entry.status == "input", parentRow)
+	require.That(t, parentRow != nil && parentRow.activity.WaitingChild == "arch-wait" && parentRow.activity.Status == "input", parentRow)
 
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 // Startup rows have a frozen, client-clock activity time. Later insertions
@@ -55,8 +56,8 @@ func (m *Model) dropSummary(id string) {
 	m.takeSummary(recentTarget{logicalID: id})
 }
 
-func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
-	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: runningStatus(r)}
+func summaryCard(r proto.SessionInfo) parkedCard {
+	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: sidebar.RunningStatus(r)}
 	if r.WorkingStartedAt > 0 {
 		c.started = time.UnixMilli(r.WorkingStartedAt)
 	}
@@ -75,7 +76,7 @@ func (m *Model) addSummary(s *daemonScope, r proto.SessionInfo, at int64) *tab {
 	}
 	s.tabs = append(s.tabs, t)
 	if s.cards != nil {
-		s.cards[t] = m.summaryCard(r)
+		s.cards[t] = summaryCard(r)
 	}
 	return t
 }
@@ -108,7 +109,7 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	s.running = live
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
-		if id := r.DelegatedBy; id != "" && sidebarStatus(r) != "" {
+		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
 			parents[id] = s.parents[id]
 		}
 	}
@@ -209,7 +210,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			}
 			continue
 		}
-		status := runningStatus(r)
+		status := sidebar.RunningStatus(r)
 		at := cmp.Or(r.Modified, r.WorkingStartedAt)
 		if t == nil {
 			if status == "" || stable == "" && !handles {
@@ -236,7 +237,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			byKey["handle:"+t.session] = t
 		}
 		if t.summary != nil {
-			if status == "" && runningStatus(*t.summary) != "" {
+			if status == "" && sidebar.RunningStatus(*t.summary) != "" {
 				t.unread = true
 			}
 			t.summary, t.pendingTitle = &r, nil
@@ -249,7 +250,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			if t.summary == nil && r.Title != "" {
 				t.listTitle = titleSource{liveTitle(r), r.IndexName != ""}
 			}
-			card := m.summaryCard(r)
+			card := summaryCard(r)
 			old := s.cards[t]
 			card.backend = cmp.Or(card.backend, old.backend)
 			if card.backend == old.backend {
@@ -270,7 +271,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			delete(s.cards, t)
 			return true
 		}
-		if !present && runningStatus(*t.summary) != "" {
+		if !present && sidebar.RunningStatus(*t.summary) != "" {
 			t.unread = true
 		}
 		if !present && (t.summary.Session != "" || t.summary.Status != proto.StatusIdle) {
@@ -290,7 +291,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		}
 		if status == "" {
 			card.started = time.Time{}
-			status = m.cardStatus(t)
+			status = t.cardStatus()
 		}
 		card.status = status
 		s.cards[t] = card

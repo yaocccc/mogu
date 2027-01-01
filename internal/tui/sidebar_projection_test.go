@@ -173,12 +173,16 @@ func TestUnifiedSidebarReplyAgeAndActivity(t *testing.T) {
 }
 
 func TestUnifiedSidebarNonTextReply(t *testing.T) {
-	x := newTab()
+	m, _ := wideFixture(t)
+	x := m.addTab("/work")
+	x.logicalID, x.ready = "saved", true
+	m.recent = []proto.SessionSummary{{LogicalID: x.logicalID, Modified: 1}}
 	x.snapshot.Meta.Working = view.Working{Present: true, Ended: time.UnixMilli(42)}
 	for _, item := range []view.Item{{Role: "assistant", DeferredBytes: 100}, {Role: "assistant", Images: []view.Image{{}}}} {
 		x.snapshot.Items = []view.Item{item}
-		if got := replyModified(x); got != 42 {
-			t.Errorf("reply time %d for deferred=%d images=%d", got, item.DeferredBytes, len(item.Images))
+		rows := m.sidebarSessions()
+		if len(rows) != 1 || rows[0].tab != x || rows[0].entry.sum.Modified != 42 {
+			t.Errorf("reply time for deferred=%d images=%d: %+v", item.DeferredBytes, len(item.Images), rows)
 		}
 	}
 }
@@ -288,7 +292,7 @@ func TestSidebarChildInput(t *testing.T) {
 		drain(t, m, m.acceptLive([]proto.SessionInfo{child, work}))
 		noQueuedRequest(t, d)
 		rows := m.sidebarSessions()
-		if len(rows) != 1 || rows[0].tab != parent || rows[0].entry.session != "owner" || rows[0].row.Status != "input" || m.cardStatus(parent) != "idle" {
+		if len(rows) != 1 || rows[0].tab != parent || rows[0].entry.session != "owner" || rows[0].row.Status != "input" || parent.cardStatus() != "idle" {
 			t.Fatalf("parent target or state changed: %+v", rows)
 		}
 		y := historyY(m, "owner")
@@ -337,7 +341,7 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
 	drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
 	rows := m.sidebarSessions()
-	if len(rows) != 1 || rows[0].waitingChild != "child" || rows[0].row.Status != "input" || !strings.Contains(m.daemonActivity(m.running), "? 1") {
+	if len(rows) != 1 || rows[0].activity.WaitingChild != "child" || rows[0].row.Status != "input" || !strings.Contains(m.daemonActivity(m.running), "? 1") {
 		t.Fatalf("lost archived request: %+v", rows)
 	}
 	mustNotContain(t, m, "Private", "Archived")
@@ -439,14 +443,14 @@ func TestSidebarChildWatch(t *testing.T) {
 	}
 	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
 	rows := m.sidebarSessions()
-	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].waitingChild != "child" || rows[1].row.Name != "Local" || rows[1].active() {
+	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].activity.WaitingChild != "child" || rows[1].row.Name != "Local" || rows[1].activity.Active() {
 		t.Fatalf("mixed daemons: %+v", rows)
 	}
 	child.Hidden = true
 	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Status: proto.StatusWorking, Hidden: true}
 	m.updateParked(s, s.info, []proto.SessionInfo{parent, child})
 	rows = m.sidebarSessions()
-	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].waitingChild != "child" || rows[1].active() {
+	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].activity.WaitingChild != "child" || rows[1].activity.Active() {
 		t.Fatalf("archived request lost or wrong owner: %+v", rows)
 	}
 	m.updateParked(s, s.info, nil)
@@ -953,7 +957,7 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		draft.clearRequestFlags(submit.r, false)
 		op := proto.OperationStatus{OperationID: input.op, LogicalID: "new", State: "accepted", Seq: 1}
 		m.operationUpdate(draft, op)
-		if got := m.cardStatus(draft); got != "working" {
+		if got := draft.cardStatus(); got != "working" {
 			t.Fatalf("accepted before working patch: %s", got)
 		}
 		if got := activeIDs(m); !slices.Equal(got, []string{"new", "prior"}) {
@@ -962,11 +966,11 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		late := op
 		op.Reason, op.Seq = "terminal_unknown", 2
 		m.operationUpdate(draft, op)
-		if got := m.cardStatus(draft); got != "idle" {
+		if got := draft.cardStatus(); got != "idle" {
 			t.Fatalf("ended turn: %s", got)
 		}
 		m.operationUpdate(draft, late)
-		if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || m.cardStatus(draft) != "idle" {
+		if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || draft.cardStatus() != "idle" {
 			t.Fatal("a late acceptance promoted an ended turn", got)
 		}
 		m.recent = append(m.recent, proto.SessionSummary{LogicalID: "new", LastUserAt: 20})
