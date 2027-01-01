@@ -10,15 +10,20 @@
 
 ## 高频任务与测试入口示例（非穷举）
 
-在**仓库根目录**替换 `RUN` 运行下表过滤词（改 `catalog` / `execution` / `archtest` 时另行切换 `PKG` 并使用该包自身测试）：
+在**仓库根目录**运行。下表的 `RUN` 过滤词用于 `PKG=./internal/daemon`；改子包或架构守卫时另跑对应包的测试，每次指定一个 `PKG`。
 
 ```sh
 make test PKG=./internal/daemon RUN=TestStatusOf RACE=1
+make test PKG=./internal/daemon/preview RUN=TestFilePreview RACE=1  # Linux
+make test PKG=./internal/daemon/worktree RUN=TestWorktreesLimit RACE=1
 ```
 
 | 高频任务 | 入口文件与符号 | `RUN` 过滤词示例 |
 | --- | --- | --- |
 | RPC 分发与动作门禁 | [server.go](server.go)（`dispatchSession`）、[actions.go](actions.go)（`sessionActions`） | `TestAuthAndDispatch`、`TestPiDraftOwnerActionsWire` |
+| 文件预览 | [fs_preview.go](fs_preview.go)（`startPreview`、`canPreview`）→ [preview/data.go](preview/data.go)（`Read`）、[preview/unix.go](preview/unix.go)（`openRegular`） | `TestFilePreviewDeferred`、`TestFSPreviewPiMembership` |
+| 工作树选择、创建与删除 | [worktrees.go](worktrees.go)（`requestWorktrees`、`removeSessionWorktree`）→ [worktree/list.go](worktree/list.go)（`VerifyMember`）、[create.go](worktree/create.go)（`Create`）、[removal.go](worktree/removal.go)（`InspectRemoval`） | `TestWorktreesSelectionWire`、`TestWorktreeResetRejectsConcurrentCommit`、`TestWorktreeAddOutcomeUnknown`、`TestSubagentWorktreeIdentity` |
+| 设备配对与撤销 | [pairing_http.go](pairing_http.go)（`servePair`、`revokeDevice`）、[pairing.go](pairing.go)（`reserve`、`approve`）、[pairing_store.go](pairing_store.go)（`save`） | `TestPairingFlowAndRevoke`、`TestPairingRevokeDuringHandshake`、`TestDevicesFileFailsClosed` |
 | 发送准入与写者边界 | [route_send.go](route_send.go)（`submitInput`、`writeBound`）、[binding.go](binding.go)（`sessionBinding`） | `TestDirectAdmissionFences`、`TestBinding` |
 | 回执投影与待处理集合 | [receipt_projection.go](receipt_projection.go)（`statusOf`、`updatePendingOperations`、`unresolved`、`hasUnknown`） | `TestStatusOf`、`TestPendingOperations`、`TestDeliveryPendingQueries` |
 | 账本重试 | [route_settle.go](route_settle.go)（`writeTerminal`、`retryTerminal`） | `TestControllerPiNextReceiptDebtR5` |
@@ -28,6 +33,9 @@ make test PKG=./internal/daemon RUN=TestStatusOf RACE=1
 
 ## 局部陷阱
 
+- **预览授权**：`cwd` 仅是路径基准，不是沙箱。`preview.Read` 不判断会话权限；actor 在准入和回包入队前都要用 `canPreview` 复检订阅、绑定、目录与句柄。
+- **工作树副作用**：已受理的创建跟随 daemon，不随连接取消；结果未知不自动重试或清理。删除须持 `treeWrite`，经 `ReserveWorktree` 后重新调用 `worktreeForDeletion`，与原确认标识一致才执行删除。
+- **配对与撤销**：窗口、尝试计数、批准与设备持久化共用 `pairing.mu`，留在根包。`approve` 先落盘再向等待连接交付凭据；`revokeDevice` 先撤销设备再断开连接。
 - **共享快照 COW**：`h.routes.pending`、`h.snapshot.Items`、`h.git` 与已发布快照共享引用，变更须替换新切片或新值（如 `updatePendingOperations` / `slices.Clone`），不得原地写。
 - **写者回调与锁顺序**：勿持 `s.mu` 调 `h.post`。普通写者回调回到 actor 后，须用 `matchesWriter` 校验当前写者与 `epoch`；事件走 `acceptsEvent`。
 - **写者退出后的迟到 ACK**：[finishBound](route_receipt.go) 仅在 `acceptedDebt.mode == awaitLateReceipt` 且 `operationId`、原写者及其来源 `epoch` 均与记录匹配时，才可用带 `TurnID` 的 `Accepted` 为原操作补充投递证据。不得恢复旧轮次、改动新写者状态或重复回复（见 [TestCodexReceiptAfterWriterExit](route_receipt_late_test.go)）。

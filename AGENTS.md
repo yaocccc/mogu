@@ -10,11 +10,12 @@
 | --- | --- | --- |
 | 包依赖、后端边界 | [模块与依赖边界](docs/architecture.md#模块与依赖边界) | `internal/archtest/`、`web/tests/backend-boundary.test.ts` |
 | 会话、派发、交接、回收 | [会话模型与投递账本](docs/architecture.md#会话模型与投递账本) | `internal/daemon/` 下的 `execution/`、`catalog/`、`handoff/` |
+| 文件预览、Git 工作树 | [文件预览](docs/protocol.md#助手回复中的文件预览)、[Git 工作树](docs/protocol.md#git-工作树) | `internal/daemon/` 下的 `fs_preview.go` 与 `preview/`、`worktrees.go` 与 `worktree/` |
 | 后端适配 | [后端接入指南](docs/backends.md)、[新增后端检查单](docs/backends.md#新增后端检查单) | `internal/daemon/driver/`、`internal/daemon/backend/factory.go` |
 | 协议、加密传输、Web 类型 | [协议索引](docs/protocol.md#协议索引)、[协议同步流程](CONTRIBUTING.md#架构与边界) | `internal/proto/`、`internal/view/`、`internal/secure/`、`web/src/protocol/` |
 | MCP、问卷、子会话 | [本机 MCP](docs/architecture.md#本机-mcp-服务ask_question)、[子会话归属](docs/architecture.md#子会话归属) | `internal/daemon/` 下的 `mcp/`、`delegate_tools.go`、`backend/questionnaire/` |
 | Lua、工具视图、Worker、通知 | [插件](docs/plugins.md)、[工具视图](docs/tool-views.md)、[通知](docs/notifications.md) | `internal/daemon/` 下的 `plugin/`、`toolview/`、`backend/tooldefs/`；[插件示例](examples/plugins/) |
-| 配置、配对、额度 | [配置与运维](docs/configuration.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/usage.go` |
+| 配置、配对、额度 | [配置与运维](docs/configuration.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/pairing.go`、`internal/daemon/usage.go` |
 | 终端与浏览器 | [使用指南](docs/guide.md)、[Web 开发](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
 | 测试与发布 | [测试指南](docs/testing.md)、[贡献指南](CONTRIBUTING.md) | `Makefile`、`tests/`、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
 
