@@ -1,14 +1,13 @@
 package tui
 
 import (
-	"cmp"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/sidebar"
 )
 
 type sidebarGroup struct {
@@ -18,31 +17,20 @@ type sidebarGroup struct {
 
 func (m *Model) sidebarGroups() []sidebarGroup {
 	s := m.sidebarScope()
-	seen := make(map[string]bool)
 	var groups []sidebarGroup
 	add := func(name, root string) {
 		key := s.key + "\x00" + root
 		groups = append(groups, sidebarGroup{key, name, root, slices.Contains(m.opts.ExpandedProjects, key)})
 	}
-	for _, project := range s.projects {
-		root := filepath.Clean(project.Cwd)
-		if filepath.IsAbs(root) && !seen[root] {
-			seen[root] = true
-			add(project.Name, root)
-		}
+	for name, root := range sidebar.ProjectRoots(s.projects) {
+		add(name, root)
 	}
 	add(m.tr("No project", "无项目"), "")
 	return groups
 }
 
-// A recorded owner wins even when its checkout is itself a saved root.
-// Without one, only an exact registered directory counts, never an ancestor.
 func (s *daemonScope) groupRoot(row proto.SessionSummary) string {
-	dir := cmp.Or(row.ProjectCwd, row.Cwd)
-	if filepath.IsAbs(dir) && findProject(s.projects, proto.ProjectRef{Cwd: dir}, true) >= 0 {
-		return filepath.Clean(dir)
-	}
-	return ""
+	return sidebar.GroupRoot(s.projects, row)
 }
 
 func (m *Model) saveExpandedProjects() {
