@@ -220,7 +220,9 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	if i.tab != nil && i.tab.summary == nil {
 		e.name = m.scopeTabName(s, i.tab, history)
 	}
-	e.name = cmp.Or(e.name, m.summaryTitle(h))
+	if e.name == "" {
+		e.name = m.summaryTitle(h)
+	}
 	i.row = render.SessionRow{
 		Name: e.name, Selected: i.row.Selected, Status: i.activity.Status, Short: s.backendShort(e.backend), ChildInput: waiting,
 		Host: host, Project: project, Indented: m.opts.SidebarByProject,
@@ -297,6 +299,7 @@ func (i *sideItem) order() sidebar.Order {
 }
 
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
+	sidebar.Sort(rows, (*sideItem).order)
 	p := ws.pager(g.key)
 	ordinary, hidden := 0, false
 	for _, i := range rows {
@@ -389,7 +392,6 @@ func (m *Model) sideChoices() sideChoices {
 			}
 			s.items = append(s.items, sideItem{group: g, row: row})
 			if g.expanded {
-				sidebar.Sort(rows, (*sideItem).order)
 				s.list(rows, ws, g)
 			}
 		}
@@ -431,7 +433,6 @@ func (m *Model) sideChoices() sideChoices {
 	}
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
-		sidebar.Sort(idle, (*sideItem).order)
 		s.list(idle, ws, sidebarGroup{})
 		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})
