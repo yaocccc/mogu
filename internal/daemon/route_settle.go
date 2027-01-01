@@ -29,8 +29,8 @@ const (
 	persistOutcome                  // known verdict, possibly still awaiting acceptance
 )
 
-// Terminal evidence is independent of the native writer. Only retry the CAS,
-// never the input, and keep each failed operation even if its turn is gone.
+// Retry ledger writes or permit readback, never the input. Keep each
+// operation's evidence even after its native turn is gone.
 type terminalWrite struct {
 	kind                   terminalKind
 	op                     catalog.Operation
@@ -94,7 +94,7 @@ func (b *retryBackoff) backoff(base, limit time.Duration) {
 	b.retry = time.After(b.delay)
 }
 
-// All outstanding writes share one retry timer.
+// All entries in this batch share one retry timer.
 type terminalDebt struct {
 	writes map[string]terminalWrite
 	retry  <-chan time.Time

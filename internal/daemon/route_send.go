@@ -53,8 +53,9 @@ type routeState struct {
 	handoffCancel context.CancelFunc
 }
 
-// A nil sending slot is empty. The actor owns the phase; the ledger state
-// alone cannot grant a permit. Pending pre-send reads live in terminalDebt.
+// A nil sending slot is empty. The actor tracks preflight on routeInput.
+// After an uncertain send_attempting CAS, terminalDebt can retry the
+// readback, but reading the ledger never grants a write permit.
 type dispatchPhase uint8
 
 const (
