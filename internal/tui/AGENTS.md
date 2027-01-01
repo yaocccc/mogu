@@ -14,6 +14,7 @@
 - **再组装一份行与目标**：[sidebar_projection.go](sidebar_projection.go) 的 `sideChoices` 为每个主机构造临时 `sideSource`，`sideMatch` 优先逻辑 ID，`history` 标记已绑定的实时行，`extras` 补未列出的活动或本地输入。仅工作区提供历史和项目操作。每个 `sideItem` 始终携带绘制行与目标；`sidebarSessions` 只滤掉控制行，不能用屏幕行号做数字快捷键索引。
 - **修改规则而非控制器**：[sidebar/merge.go](sidebar/merge.go) 合并已匹配的摘要，[sidebar/activity.go](sidebar/activity.go) 汇总子任务状态，[sidebar/order.go](sidebar/order.go) 按发送时间排序并保持未确认任务的发现顺序；无发送记录的历史先走 [threads.Order](threads/threads.go)。首发回执能否参与排序仍由 [sidebar.go](sidebar.go) 的 `pendingFirstSendAt` 判断。
 - **分组不改游标**：[sidebar/groups.go](sidebar/groups.go) 的 `GroupRoot` 优先已记录的归属，再按目录精确匹配，不做祖先匹配。[sidebar_groups.go](sidebar_groups.go) 的 `groupRecent` 过滤展示行；[recent_pages.go](recent_pages.go) 的 `mergeSessionPage` 按原始页推进游标。
+- **父会话可见性**：普通分页缺席不等于归档。无写者时，[active.go](active.go) 的 `parentLookups` 将待核实的父会话并入各自主机的按 ID 查询；[daemon_watch.go](daemon_watch.go) 的 `updateTitles` 只按当前批次的完整结果判断。停驻旧页和已失效的 `/resume` 回复不能恢复标题。
 - **命中与保密**：[sidebar.go](sidebar.go) 的 `sideHit` 复用 [render.SidebarRowActionAt](render/sidebar_history.go)，鼠标和键盘共用 `runSide`。已归档父会话只可显示中性的待答子任务入口；[sidebar_tooltip.go](sidebar_tooltip.go) 的 `tooltipTarget` 必须按当前投影复核，不能凭旧行身份恢复标题或管理按钮。
 
 ## 高频任务与测试入口示例（非穷举）
@@ -31,6 +32,7 @@ make test PKG=./internal/tui RUN=TestUnknownFirstObservedByReceiptLookup
 | 侧栏规则（`PKG=./internal/tui/sidebar`） | [sidebar/](sidebar/)（`SortWorking`、`MergeHistory`、`GroupRoot`、`Activity`） | `TestSortWorking`、`TestMergeHistory`、`TestGroupRoot`、`TestChildActivity` |
 | 侧栏身份、首发与分页 | [sidebar_projection.go](sidebar_projection.go)（`sideLive`、`sideChoices`）、[sidebar_groups.go](sidebar_groups.go)（`groupRecent`） | `TestSidebarSourceHistory`、`TestUnifiedSidebar`、`TestSidebarGroupPages` |
 | 刷新后的焦点、点击与隐藏操作 | [sidebar.go](sidebar.go)（`restoreSideFocus`、`runSide`）、[sidebar_tooltip.go](sidebar_tooltip.go)（`tooltipClick`） | `TestSidebarRefreshTargets`、`TestSidebarArchivedTooltipRefresh` |
+| 离页父会话与归档 | [tab.go](tab.go)（`requestTabTitles`）、[daemon_watch.go](daemon_watch.go)（`watchTitles`）、[pickers.go](pickers.go)（`resumeReady`） | `TestSidebarChildParentVisibilityRefresh`、`TestWatchStaleRecentParentVisibility`、`TestSidebarStaleResumeDoesNotReviveArchivedParent` |
 | 多主机切换与后台监听 | [daemon_switch.go](daemon_switch.go)（`parkScope`、`sidebarScope`）、[daemon_watch.go](daemon_watch.go)（`startWatch`） | `TestDaemonSwitch` |
 | 斜杠命令与快捷键注册/分发 | [commands.go](commands.go)（`builtins`、`slash`）、[keys.go](keys.go)（`key`）、[config/defaults.json](config/defaults.json) | `TestSlashCompletionAndDispatch`、`TestHelpUsesEffectiveKeys` |
 | 窗口历史与按需分块读 | [history_window.go](history_window.go)（`deferredIntent`、`previousHistory`） | `TestHistoryWindow` |
