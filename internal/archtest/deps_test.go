@@ -66,7 +66,7 @@ var rules = []rule{
 	{From: module + "/internal/require", Allow: []string{}, Reason: "test assertions only depend on the standard library"},
 	{From: module + "/internal/maputil", Allow: []string{}, Reason: "map helpers must stay independent of application packages"},
 	{From: module + "/internal/filematch", Allow: []string{}, Reason: "@file ranking is shared by daemon and clients, so it depends on nothing of either"},
-	{From: module + "/internal/tui/sidebar", Allow: []string{module + "/internal/proto", module + "/internal/view"}, Deny: []string{"charm.land/bubbletea"},
+	{From: module + "/internal/tui/sidebar", Allow: []string{module + "/internal/proto", module + "/internal/view"}, Deny: []string{"charm.land/bubbletea", "charm.land/lipgloss"},
 		Reason: "sidebar rules use wire data, not the client, terminal or renderer"},
 	{From: module + "/internal/tui/threads", Allow: []string{}, Reason: "thread ordering must stay independent of adapters and display backends"},
 	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
@@ -239,7 +239,9 @@ func TestAdapterDependencyGuard(t *testing.T) {
 		{"one/native", "backend/two", false},
 		{"one", "catalog", false},
 		{"two", "execution", false},
+		{"one/native", "preview", false},
 		{"one/native", "transcript", false},
+		{"one/native", "worktree", false},
 		{"two", "driver", true},
 		{"shared", "backend/two/rpc", false},
 	} {

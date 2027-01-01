@@ -411,7 +411,7 @@ func TestDeferredHydrationCancellationRevisionAndCleanup(t *testing.T) {
 			nextItems := append(slices.Clone(h.snapshot.Items), view.Item{ID: "step-1", Role: "assistant", Text: "hi"})
 			h.snapshot.Revision++
 			h.snapshot.Items = nextItems
-			h.emitPatch(proto.Patch{Session: h.id, Revision: h.snapshot.Revision, Items: &proto.ItemsPatch{Start: 1, Items: nextItems[1:]}})
+			h.emitProjectedPatch(proto.Patch{Session: h.id, Revision: h.snapshot.Revision, Items: &proto.ItemsPatch{Start: 1, Items: nextItems[1:]}}, false)
 			close(revDone)
 		}))
 		<-revDone

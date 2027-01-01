@@ -13,23 +13,26 @@
 在**仓库根目录**替换 `RUN` 运行下表过滤词（标注 `PKG` 的行须同步改包路径）：
 
 ```sh
-make test PKG=./internal/tui RUN=TestUnknownFirstObservedByReceiptLookup
+make test PKG=./internal/tui RUN=TestUnifiedSidebarMixedWorkingOrder
+make test PKG=./internal/tui/sidebar RUN=TestAppendWorking
 ```
 
 | 高频任务 | 入口文件与符号 | `RUN` 过滤词示例 |
 | --- | --- | --- |
 | 连接、快照补丁与重连恢复 | [conn.go](conn.go)（`call`、`dropConnection`）、[receive.go](receive.go)（`event`、`snapshotChanged`） | `TestReconnectAndRestartReopenByLogicalID` |
 | 回执排序、发送门禁与只读查账 | [operations.go](operations.go)（`submitStep`、`queryOperations`）、[drafts.go](drafts.go)（`create`） | `TestUnknownFirstObservedByReceiptLookup`、`TestRoutedReceiptOrderingAndSendGate` |
-| 侧栏纯规则（`PKG=./internal/tui/sidebar`） | [发送与发现顺序](sidebar/order.go)、[项目归属](sidebar/groups.go)、[活动与待答目标](sidebar/activity.go)、[摘要合并](sidebar/merge.go) | `TestAppendWorking`、`TestGroupRoot`、`TestChildActivity`、`TestMerge` |
-| 侧栏投影、分页与操作 | [sidebar_projection.go](sidebar_projection.go)（`sideLive`、`sideMatch`、`sessionItem`）、[sidebar_groups.go](sidebar_groups.go)（`groupRecent`）、[sidebar.go](sidebar.go)（`runSide`） | `TestUnifiedSidebar`、`TestSidebar` |
-| 多主机切换与后台监听 | [daemon_switch.go](daemon_switch.go)（`parkScope`、`sidebarScope`）、[daemon_watch.go](daemon_watch.go)（`startWatch`） | `TestDaemonSwitch` |
+| 侧栏纯规则（`PKG=./internal/tui/sidebar`） | [排序](sidebar/order.go)（`Sort`、`AppendWorking`）、[项目归属](sidebar/groups.go)、[活动与待答目标](sidebar/activity.go)、[摘要合并](sidebar/merge.go) | `TestAppendWorking`、`TestWorkingTiesKeepTargets`、`TestGroupRoot`、`TestChildActivity`、`TestMerge` |
+| 侧栏匹配与排序 | [sidebar_projection.go](sidebar_projection.go)（`sideMatch`、`sessionItem`、`sideItem.order`、`sideChoices`） | `TestUnifiedSidebarMixedWorkingOrder`、`TestUnifiedSidebarFirstSendAndWorkingRefreshOrder` |
+| 侧栏分组、分页与操作 | [sidebar_groups.go](sidebar_groups.go)（`groupRecent`）、[sidebar.go](sidebar.go)（`runSide`） | `TestSidebarGroupPages`、`TestUnifiedSidebarGroupOwnerAndActions` |
+| 多主机切换与后台监听 | [daemon_switch.go](daemon_switch.go)（`parkScope`、`sidebarScope`）、[daemon_watch.go](daemon_watch.go)（`updateParked`）→ [active.go](active.go)（`reconcileLive`） | `TestMultiDaemonActive`、`TestUnifiedSidebarWatchRestart` |
 | 斜杠命令与快捷键注册/分发 | [commands.go](commands.go)（`builtins`、`slash`）、[keys.go](keys.go)（`key`）、[config/defaults.json](config/defaults.json) | `TestSlashCompletionAndDispatch`、`TestHelpUsesEffectiveKeys` |
 | 窗口历史与按需分块读 | [history_window.go](history_window.go)（`deferredIntent`、`previousHistory`） | `TestHistoryWindow` |
 | 终端渲染净化与缓存（`PKG=./internal/tui/render`） | [render/render.go](render/render.go)（`Clean`）、[render/transcript_cache.go](render/transcript_cache.go)（`TranscriptCache`） | `TestTerminalControlsCannotEscape`、`TestTranscriptCache` |
 
 ## 局部陷阱
 
-- **侧栏先匹配再合并**：`sideMatch` 只在同一主机内匹配。先合并父会话自身信息，再投影子会话活动；子会话不能提供父行的标题、句柄或管理权限。整行排序，操作目标随行移动。主机选择、父行可见性、回执与分页仍由控制器处理，`sidebar` 不读 `Model`、`tab` 或连接。
+- **侧栏先匹配再合并**：`reconcileLive` 同步整台主机的活跃列表；`sidebar.MergeLive` 只合并已匹配行的字段。`sideMatch` 限同一主机，不能用文件或句柄合并不同逻辑 ID。先合并父行信息再投影子会话活动，不借用子会话的标题、句柄或管理权限。
+- **排序不改目标**：`sideItem.order` 优先取 `LastUserAt`；只有活跃首轮才回退到开始时间或 `pendingFirstSendAt`。状态分组的「进行中」用 `AppendWorking` 把有发送记录的行插入发现序列，不能全局按时间排序。操作目标随整行移动。主机选择、父行可见性、回执与分页留在控制器。
 - **解码失败直接重连**：`receiveJSON` / `updateJSON` 先解码再改状态，解码失败返回错误触发 `disconnected()`，不留半更新 `Model`。
 - **勿原地改 `tab.snapshot.Items`**：`session.patch` 按下标与 `ID` 增量修补；本地 `echoes` 与延迟占位只在 `historyDisplayItems` 叠加；收到新 revision 须 `t.deferred.cancelRead()` 作废在途分块。
 - **代次隔离与回执查账**：异步消息须核对 `generation` 防旧连接串态；消费回执走 `orderedStatus` / `pendingStatus`（`Seq` 按同一 `operationId` 的状态优先级过滤迟到回执，非状态迁移校验）；未知送达警告与草稿恢复受 `awaitingOutcome` 约束，避免重复覆盖后续编辑。

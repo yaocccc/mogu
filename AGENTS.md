@@ -10,7 +10,10 @@
 | --- | --- | --- |
 | 包依赖、后端边界 | [模块与依赖边界](docs/architecture.md#模块与依赖边界) | `internal/archtest/`、`web/tests/backend-boundary.test.ts` |
 | 会话、派发、交接、回收 | [会话模型与投递账本](docs/architecture.md#会话模型与投递账本) | `internal/daemon/` 下的 `execution/`、`catalog/`、`handoff/` |
-| 文件预览、Git 工作树 | [文件预览](docs/protocol.md#助手回复中的文件预览)、[Git 工作树](docs/protocol.md#git-工作树) | `internal/daemon/` 下的 `fs_preview.go` 与 `preview/`、`worktrees.go` 与 `worktree/` |
+| 回执、迟到 ACK 与查账 | [路由提交](docs/protocol.md#路由提交) | [daemon 回执处理](internal/daemon/route_receipt.go) 与 [投影](internal/daemon/receipt_projection.go)；[TUI](internal/tui/operations.go)、[Web](web/src/stores/sessions.ts) |
+| 文件预览、Git 工作树 | [文件预览](docs/protocol.md#助手回复中的文件预览)、[Git 工作树](docs/protocol.md#git-工作树) | [fs_preview.go](internal/daemon/fs_preview.go) → [preview/](internal/daemon/preview/)；[worktrees.go](internal/daemon/worktrees.go) → [worktree/](internal/daemon/worktree/) |
+| 历史窗口与展示 | [订阅与历史](docs/protocol.md#3-订阅并跟随) | [窗口与补水](internal/daemon/history.go) → [展示规则](internal/daemon/transcript/)；[TUI](internal/tui/history_window.go)、[Web](web/src/features/transcript/) |
+| 侧栏排序与分组 | [侧栏](docs/guide.md#侧栏) | [TUI 投影](internal/tui/sidebar_projection.go) → [纯规则](internal/tui/sidebar/)；[Web 投影](web/src/features/sidebar/projection.ts) |
 | 后端适配 | [后端接入指南](docs/backends.md)、[新增后端检查单](docs/backends.md#新增后端检查单) | `internal/daemon/driver/`、`internal/daemon/backend/factory.go` |
 | 协议、加密传输、Web 类型 | [协议索引](docs/protocol.md#协议索引)、[协议同步流程](CONTRIBUTING.md#架构与边界) | `internal/proto/`、`internal/view/`、`internal/secure/`、`web/src/protocol/` |
 | MCP、问卷、子会话 | [本机 MCP](docs/architecture.md#本机-mcp-服务ask_question)、[子会话归属](docs/architecture.md#子会话归属) | `internal/daemon/` 下的 `mcp/`、`delegate_tools.go`、`backend/questionnaire/` |

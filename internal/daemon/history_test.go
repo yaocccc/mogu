@@ -97,7 +97,7 @@ func (h *handle) subscribeTestPeer(p *peer, opts proto.SessionRef) proto.Snapsho
 
 func (h *handle) publishTestWindow(p proto.Patch, next []view.Item) {
 	h.snapshot.Items, h.snapshot.Revision = next, p.Revision
-	h.emitPatch(p)
+	h.emitProjectedPatch(p, false)
 }
 
 func TestWindowStreamKeepsCompleteTail(t *testing.T) {
@@ -158,12 +158,12 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 			subs[p] = &w
 			single := window
 			h.subs = map[*peer]*transcriptWindow{p: &single}
-			h.emitPatch(patch)
+			h.emitProjectedPatch(patch, false)
 			want[p] = (<-p.out).data
 		}
 	}
 	h.subs = subs
-	h.emitPatch(patch)
+	h.emitProjectedPatch(patch, false)
 	for p, w := range subs {
 		require.Thatf(t, bytes.Equal((<-p.out).data, want[p]) && w.chunk == nil, "fanout changed wire bytes or retained stale chunk: %+v", w)
 		if w.budget == minHistoryBytes {

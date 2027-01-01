@@ -350,8 +350,8 @@ func (t *tab) pendingFirstSendAt() int64 {
 	return first.firstSendAt
 }
 
-// cardStatus maps a tab to its sidebar status.
-func (m *Model) cardStatus(t *tab) string {
+// cardStatus reports this tab's own activity, before child activity is folded in.
+func (t *tab) cardStatus() string {
 	meta := t.meta()
 	switch {
 	case t.ready && (meta.Phase == proto.PhaseFailed || meta.Status == proto.StatusError):
@@ -590,7 +590,7 @@ func (s *daemonScope) openTitle(t *tab) titleSource {
 	meta := t.meta().SessionInfo
 	title := titleSource{liveTitle(meta), meta.IndexName != ""}
 	if s.cards != nil {
-		// mergeLive already matched watched cards across daemon restarts.
+		// reconcileLive already matched watched cards across daemon restarts.
 		return t.listTitle.or(title)
 	}
 	for _, live := range s.running {

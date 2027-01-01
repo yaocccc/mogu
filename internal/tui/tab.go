@@ -15,11 +15,10 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// tab is one entry of the client's own tab list. Which sessions are open is
-// client state: the daemon only knows handles. A tab without a handle is a
-// local draft; it becomes a session (session.new) on its first send, so an
-// unused draft never creates a session file. The snapshot is the daemon's;
-// everything else is local and survives reconnects.
+// tab is client state; its snapshot comes from the daemon. A local draft
+// creates a session (session.new) on first send. Summaries and reconnecting
+// tabs can also lack a handle: use draftOnly to identify a local draft and
+// freeDraft before reusing one.
 type tab struct {
 	activeHidden bool   // retain the local tab and any unsent input, but omit its card
 	delegatedBy  string // known before the first subscription snapshot

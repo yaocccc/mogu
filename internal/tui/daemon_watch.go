@@ -417,7 +417,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
 	needParents := s.setLive(live)
-	needTitles := m.mergeLive(s, live, same, canUseHandles)
+	needTitles := m.reconcileLive(s, live, same, canUseHandles)
 	s.openedLive = true
 	return needTitles || needParents
 }

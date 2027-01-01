@@ -106,7 +106,7 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 		t.Helper()
 		patch.Revision, patch.Meta = h.snapshot.Revision+1, &meta
 		h.snapshot.Revision = patch.Revision
-		h.emitPatch(patch)
+		h.emitProjectedPatch(patch, false)
 		for p, snap := range clients {
 			got := receiveWindowPatch(t, p)
 			require.That(t, proto.ApplyPatch(snap, got) && len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].ID == "question" &&

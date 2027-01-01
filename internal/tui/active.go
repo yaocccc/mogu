@@ -57,7 +57,7 @@ func (m *Model) dropSummary(id string) {
 	m.takeSummary(recentTarget{logicalID: id})
 }
 
-func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
+func summaryCard(r proto.SessionInfo) parkedCard {
 	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: sidebar.RunningStatus(r)}
 	if r.WorkingStartedAt > 0 {
 		c.started = time.UnixMilli(r.WorkingStartedAt)
@@ -77,7 +77,7 @@ func (m *Model) addSummary(s *daemonScope, r proto.SessionInfo, at int64) *tab {
 	}
 	s.tabs = append(s.tabs, t)
 	if s.cards != nil {
-		s.cards[t] = m.summaryCard(r)
+		s.cards[t] = summaryCard(r)
 	}
 	return t
 }
@@ -152,7 +152,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 			cmds = append(cmds, m.requestTitles(m.missingParents()))
 		}
 		s := m.activeScope()
-		m.mergeLive(s, live, true, true)
+		m.reconcileLive(s, live, true, true)
 		m.keepSummaries(s)
 		m.openedLive = true
 		if !first {
@@ -171,7 +171,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 
 // Reconcile a full live snapshot for either a foreground or parked host.
 // A stable card stays in the local list after its run ends.
-func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handles bool) bool {
+func (m *Model) reconcileLive(s *daemonScope, live []proto.SessionInfo, same, handles bool) bool {
 	active := make(map[*tab]string)
 	byKey := make(map[string]*tab)
 	for _, t := range s.tabs {
@@ -251,7 +251,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			if t.summary == nil && r.Title != "" {
 				t.listTitle = titleSource{liveTitle(r), r.IndexName != ""}
 			}
-			card := m.summaryCard(r)
+			card := summaryCard(r)
 			old := s.cards[t]
 			card.backend = cmp.Or(card.backend, old.backend)
 			if card.backend == old.backend {
@@ -292,7 +292,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		}
 		if status == "" {
 			card.started = time.Time{}
-			status = m.cardStatus(t)
+			status = t.cardStatus()
 		}
 		card.status = status
 		s.cards[t] = card
