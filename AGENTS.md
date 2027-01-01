@@ -2,6 +2,8 @@
 
 `mogud` 管理原生编程 agent 和会话。TUI（`mogu`）与 Web 都是公开 WebSocket 协议客户端。
 
+模块速查：[internal/daemon/AGENTS.md](internal/daemon/AGENTS.md)（服务端核心）· [internal/tui/AGENTS.md](internal/tui/AGENTS.md)（终端客户端）。
+
 ## 改动前查阅
 
 | 改动 | 先读 | 代码入口 |

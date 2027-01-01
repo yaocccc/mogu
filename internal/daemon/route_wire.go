@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -29,28 +28,6 @@ func routeError(err error) error {
 		return problem(proto.CodeBusy, "writer busy")
 	}
 	return err
-}
-
-// Order successive receipts even if a late response races an event.
-// Terminal states sort last. Uncertain completion follows acceptance.
-var operationSequence = map[string]uint64{
-	"registered": 1, "creating": 1, "send_attempting": 3,
-	"unknown": 4, "create_unknown": 4, "accepted": 5, "acknowledged": 7,
-}
-
-func statusOf(o catalog.Operation) proto.OperationStatus {
-	v := proto.OperationStatus{
-		Seq:         cmp.Or(operationSequence[o.State], 8),
-		OperationID: o.ID, LogicalID: o.LogicalID, State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason,
-	}
-	if o.State == "accepted" && o.Reason == "terminal_unknown" {
-		v.Seq = 6
-	}
-	if o.Kind == "submit" {
-		v.NativeReceipt = o.Receipt
-		v.NotDelivered = o.NotDelivered
-	}
-	return v
 }
 
 func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto.ModelRoute, error) {
