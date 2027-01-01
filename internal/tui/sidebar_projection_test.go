@@ -359,6 +359,36 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 	}
 }
 
+func TestSidebarParentKeepsMergedMetadataAndFirstWaitingTarget(t *testing.T) {
+	m, d := wideFixture(t)
+	m.projects = []proto.Project{{Name: "Owner", Cwd: "/owner"}, {Name: "Checkout", Cwd: "/checkout"}}
+	m.opts.SidebarByProject = true
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	history := proto.SessionSummary{
+		LogicalID: "parent", ProjectCwd: "/owner", Title: "Named", IndexName: "Named",
+		Source: "saved", Modified: 20, LastUserAt: 5,
+	}
+	m.recent = []proto.SessionSummary{history}
+	m.running = []proto.SessionInfo{
+		{LogicalID: "first", Session: "child", DelegatedBy: "parent", Status: proto.StatusWaiting, Hidden: true},
+		{LogicalID: "parent", Session: "handle", File: "/file", Cwd: "/checkout", Title: "Native",
+			BackendID: "live", NativeDelete: true, Modified: 10, LastUserAt: 8},
+		{LogicalID: "worker", DelegatedBy: "parent", Status: proto.StatusWorking},
+		{LogicalID: "second", DelegatedBy: "parent", Status: proto.StatusWaiting},
+	}
+	rows := m.sidebarSessions()
+	if len(rows) != 1 || rows[0].group.root != "/owner" || rows[0].row.Name != "Named" ||
+		rows[0].row.Status != "input" || !rows[0].row.ChildInput || rows[0].waitingChild != "first" {
+		t.Fatalf("parent projection: %+v", rows)
+	}
+	want := history
+	want.File, want.Cwd, want.LastUserAt = "/file", "/checkout", 8
+	if e := rows[0].entry; e.sum != want || e.session != "handle" || e.backend != "saved" {
+		t.Fatalf("parent action target: %+v", e)
+	}
+	noQueuedRequest(t, d)
+}
+
 func TestSidebarChildOffPage(t *testing.T) {
 	m, d := wideFixture(t)
 	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
@@ -887,6 +917,23 @@ func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
 		m.operationUpdate(draft, op)
 		if got := m.cardStatus(draft); got != "idle" {
 			t.Fatalf("ended turn: %s", got)
+		}
+	})
+
+	t.Run("an unknown outcome removes the first-send fallback", func(t *testing.T) {
+		m, _ := wideFixture(t)
+		m.recent = []proto.SessionSummary{{LogicalID: "prior", LastUserAt: 10}}
+		x := m.cur
+		x.logicalID, x.session = "new", "new-tab"
+		x.echoes = []*echo{{op: "send", firstSendAt: 20}}
+		if got := activeIDs(m); !slices.Equal(got, []string{"new", "prior"}) {
+			t.Fatalf("pending send: %v", got)
+		}
+		for _, receipt := range []proto.OperationStatus{{State: "unknown"}, {State: "accepted", Reason: "terminal_unknown"}} {
+			x.operations = map[string]proto.OperationStatus{"send": receipt}
+			if got := activeIDs(m); !slices.Equal(got, []string{"prior", "new"}) || m.cardStatus(x) != "idle" {
+				t.Fatalf("receipt %+v still promoted the row: %v, %s", receipt, got, m.cardStatus(x))
+			}
 		}
 	})
 
