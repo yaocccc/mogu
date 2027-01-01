@@ -439,15 +439,29 @@ func TestSidebarArchivedTooltipRefresh(t *testing.T) {
 	if !ok || archive.w == 0 || remove.w == 0 {
 		t.Fatal("expected a visible parent's tooltip with both actions")
 	}
-	move(m, remove.x, remove.y)
+	m.Update(tea.MouseMotionMsg{X: remove.x, Y: remove.y})
+	if m.pointerShape != pointerHand {
+		t.Fatal("visible Delete button did not have a hand pointer")
+	}
 	mustContain(t, m, "Private", "Archive", "Delete")
 
 	// The live update precedes the next history refresh. The pointer hasn't
 	// moved, but the old tooltip is no longer entitled to show the parent.
-	drain(t, m, m.acceptLive([]proto.SessionInfo{
+	live := proto.SessionsLive{Sessions: []proto.SessionInfo{
 		{Session: "main", LogicalID: "owner", Title: "Private", Hidden: true},
 		{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting, Hidden: true},
-	}))
+	}}
+	m.Update(wireMsg{gen: m.generation, Message: client.Message{Frame: proto.Frame{Event: proto.EventSessionsLive, Data: raw(live)}}})
+	// Update computes the OSC pointer before the next View.
+	if m.pointerShape != pointerText {
+		t.Errorf("stale Delete pointer before View: %q", m.pointerShape)
+	}
+	if cmd, handled := m.tooltipClick(remove.x, remove.y+1); cmd != nil || handled {
+		t.Error("stale tooltip intercepted a click before View")
+	}
+	if cmd, _ := m.tooltipClick(remove.x, remove.y); cmd != nil || m.top() != nil {
+		t.Fatal("stale tooltip can edit the parent before View")
+	}
 	mustContain(t, m, "Subtask waiting")
 	mustNotContain(t, m, "Private", "Archive", "Delete")
 	if cmd, _ := m.tooltipClick(remove.x, remove.y); cmd != nil || m.top() != nil {

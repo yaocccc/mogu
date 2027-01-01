@@ -180,6 +180,12 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	return box
 }
 
+func (s *sideState) validateTooltip(choices sideChoices) {
+	if tip := s.tooltip; tip != nil && choices.tooltipTarget(tip.item) == nil {
+		s.tooltip = nil
+	}
+}
+
 // A waiting child can keep a row with the same identity after its parent
 // was archived. That placeholder is not a target for session management.
 func (s sideChoices) tooltipTarget(item *sideItem) *sideItem {
