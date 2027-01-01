@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -83,18 +82,6 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		require.That(t, standard.Items[i].DeferredBytes == len(marshal(items[i])), "incorrect default window marker")
 		checkChunks(i)
 	}
-}
-
-func TestLazyToolSummaryMinimumBudget(t *testing.T) {
-	v := view.Item{Role: "tool", ID: "id", ToolName: "bash", Text: strings.Repeat("<", 2000), Arguments: marshal(map[string]string{"command": strings.Repeat("<", 2000)})}
-	for _, id := range []string{"id", strings.Repeat("<", 2000)} {
-		v.ID = id
-		s, n := toolSummary(v, minHistoryBytes)
-		require.That(t, s.ToolSummary && s.DeferredBytes == 0 && n == len(marshal(s)) && n+2 <= minHistoryBytes && s.Text != "" &&
-			s.ToolHint != "", "escaped content would force automatic loading")
-	}
-	hint := toolHint(marshal(map[string]string{"command": strings.Repeat("界", 10000)}))
-	require.That(t, utf8.ValidString(hint) && strings.HasPrefix(hint, "界") && strings.HasSuffix(hint, "…"), "expected a bounded command prefix")
 }
 
 func TestLazyToolLiveMixedSubscribers(t *testing.T) {

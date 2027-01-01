@@ -30,7 +30,7 @@ type rule struct {
 func adapterRule(pkg string, kinds []string) rule {
 	deny := []string{
 		catalogPath, daemonPath + "execution", pluginPath, daemonPath + "handoff", daemonPath + "toolview",
-		daemonPath + "preview", daemonPath + "worktree",
+		daemonPath + "preview", daemonPath + "worktree", daemonPath + "transcript",
 	}
 	if pkg != backendPath {
 		for _, kind := range kinds {
@@ -74,6 +74,7 @@ var rules = []rule{
 	{From: daemonPath + "preview", Allow: []string{}, Reason: "file preview validates local data without sessions or wire types"},
 	{From: daemonPath + "worktree", Allow: []string{}, Reason: "Git worktree operations validate checkouts and branches without sessions or wire types"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
+	{From: daemonPath + "transcript", Allow: []string{module + "/internal/view"}, Reason: "transcript display rules need only immutable view data, not sessions or runtime state"},
 	{From: daemonPath + "toolview", Allow: []string{module + "/internal/view", daemonPath + "backend/tooldefs"}, Reason: "resolved tool presentations need only immutable display data and declarations"},
 	{From: daemonPath + "backend/tooldefs", Allow: []string{}, Reason: "embedded declarations cannot depend on an adapter"},
 	{From: daemonPath + "driver/...", Deny: []string{catalogPath, daemonPath + "execution", sqlitePath}, Reason: "driver contracts are independent of catalog storage and execution"},
@@ -238,6 +239,7 @@ func TestAdapterDependencyGuard(t *testing.T) {
 		{"one/native", "backend/two", false},
 		{"one", "catalog", false},
 		{"two", "execution", false},
+		{"one/native", "transcript", false},
 		{"two", "driver", true},
 		{"shared", "backend/two/rpc", false},
 	} {

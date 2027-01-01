@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -147,8 +148,8 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 	if w.toolDisplay {
 		item.Display = h.toolDisplay(item)
 	}
-	if w.lazyToolDetails && summarizeTool(item) {
-		return toolSummary(item, budget)
+	if w.lazyToolDetails && transcript.CanSummarize(item) {
+		return transcript.ToolSummary(item, budget)
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
 	if def, ok := h.deferredItems[item.ID]; ok {
@@ -188,7 +189,7 @@ func (h *handle) previewDeferred(start int, items []view.Item, room int) {
 		var text string
 		switch v.Role {
 		case "user":
-			text = previewPrefix(previewSource(h.snapshot.Items[start+i].Text), limit)
+			text = transcript.Prefix(previewSource(h.snapshot.Items[start+i].Text), limit)
 		case "assistant", "tool", "toolResult":
 			text = previewSource(h.snapshot.Items[start+i].Text)
 			if len(text) > limit {
@@ -545,7 +546,7 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
 		item := h.snapshot.Items[d.Index]
 		_, isDeferred := h.deferredItems[item.ID]
-		summary := w.lazyToolDetails && summarizeTool(item)
+		summary := w.lazyToolDetails && transcript.CanSummarize(item)
 		fits := completeTail
 		if !fits && !summary && !isDeferred {
 			n := h.itemSize(d.Index)

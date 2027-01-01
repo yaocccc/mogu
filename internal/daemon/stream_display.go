@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 )
 
 // routeDisplay owns streaming display buffers and cached advisory
@@ -91,7 +92,7 @@ func (h *handle) shrinkToolOutput(id string, cost int) {
 		if row.ItemID == id || row.Kind != driver.ToolUpdated || !row.Display.Finished || len(row.Text) <= 4096 {
 			continue
 		}
-		text := previewPrefix(previewSource(row.Text), 1024) + "\n[output truncated]"
+		text := transcript.Prefix(previewSource(row.Text), 1024) + "\n[output truncated]"
 		s.bytes -= len(row.Text) - len(text)
 		row.Text = text
 		if h.canDisplay() {
