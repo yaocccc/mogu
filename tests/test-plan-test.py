@@ -581,6 +581,27 @@ func TestPeer(t *testing.T) { helper() }
                              [(pkg, "test", []) for pkg in expected])
             self.assertFalse(plan["e2e"]["run"])
 
+    def test_sidebar_rules_select_tui_consumers_without_web_e2e(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            path = "internal/tui/sidebar/order.go"
+            write_files(root, {
+                "go.mod": "module example.invalid/scope\n\ngo 1.26\n",
+                path: "package sidebar\nfunc Order() int { return 1 }\n",
+                "internal/tui/sidebar_projection.go": 'package tui\nimport _ "example.invalid/scope/internal/tui/sidebar"\n',
+                "cmd/mogu/main.go": 'package main\nimport _ "example.invalid/scope/internal/tui"\nfunc main() {}\n',
+            })
+            init_git(root)
+            write_files(root, {path: "package sidebar\nfunc Order() int { return 2 }\n"})
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            plan = tp.build_plan(root, changes, label)
+            expected = ["./cmd/mogu", "./internal/archtest", "./internal/tui", "./internal/tui/sidebar"]
+            self.assertEqual(plan["go"]["vet_pkgs"], expected)
+            self.assertEqual([(p["pkg"], p["mode"], p["select"]) for p in plan["go"]["packages"]],
+                             [(pkg, "test", []) for pkg in expected])
+            self.assertFalse(plan["e2e"]["run"])
+
     def test_production_body_keeps_whole_consumers_and_local_race_scope(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
