@@ -363,7 +363,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.action == actResume:
 		if p := m.findPopup("resume"); p != nil && p.version == r.version {
-			p.resumeBusy = false
+			p.resumeBusy, p.resumeCheck = false, nil
 			if r.cursor != "" && e.Reason == "list_changed" && !p.resumeRestart {
 				p.resumeRestart = true
 				return m.refreshResume()

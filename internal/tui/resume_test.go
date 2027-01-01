@@ -540,6 +540,94 @@ func TestResumeProgressDuringChanges(t *testing.T) {
 	}
 }
 
+func TestResumeTrailingChange(t *testing.T) {
+	for _, mode := range []string{"title", "archive"} {
+		for _, order := range []string{"debounce first", "page first"} {
+			t.Run(mode+"/"+order, func(t *testing.T) {
+				m, d := wideFixture(t)
+				m.setLanguage("en")
+				keep := proto.SessionSummary{LogicalID: "keep", Title: "Available", Cwd: m.opts.Cwd}
+				old := proto.SessionsListResult{Sessions: []proto.SessionSummary{keep, {LogicalID: "gone", Title: "Private"}}, Total: 2}
+				if mode == "title" {
+					old = proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "keep"}}, Total: 1, TitlesPending: true}
+				}
+				query := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
+				cmd := m.openResume(false)
+				p := m.top()
+				for attempt := range 2 {
+					d.on(proto.MethodSessionsList, fixedReply(old, nil))
+					require.That(t, cmd != nil && cmd() == nil, "missing picker call", attempt)
+					page := <-m.conn.Events()
+					wantPages(t, d, query)
+					tick := historyTick(t, m)
+					if attempt == 0 {
+						cmd = m.receive(page)
+						continue
+					}
+					// No further change arrives. Either the tick or the
+					// superseded recheck can be the last message.
+					answerActive(d, keep)
+					if order == "debounce first" {
+						drain(t, m, m.update(tick))
+						drain(t, m, m.receive(page))
+					} else {
+						require.That(t, m.receive(page) == nil && !p.resumeBusy, "inline retry loop")
+						drain(t, m, m.update(tick))
+					}
+				}
+				if p.resumeBusy || len(p.options) != 1 || p.options[0].disabled || p.options[0].label != keep.Title {
+					t.Errorf("lost last refresh: busy=%t rows=%v", p.resumeBusy, p.options)
+				}
+				wantRefresh(t, d, query)
+				mustNotContain(t, m, "Private", "Loading…")
+				press(t, m, key(tea.KeyEnter))
+				require.That(t, nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen).LogicalID == "keep")
+				wantSubscription(t, d, "keep")
+			})
+		}
+	}
+}
+
+func TestResumeTrailingContinuation(t *testing.T) {
+	m, d := wideFixture(t)
+	first := recentPage(0, "more")
+	d.on(proto.MethodSessionsList, fixedReply(first, nil))
+	p := openProjectResume(t, m, d)
+	p.moveTo(m, 19)
+	query := proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "more"}
+	cmd := m.resumeScrolled(p, 1)
+	var tick delayedHistory
+	for i := range 3 {
+		d.on(proto.MethodSessionsList, fixedReply(titlePage("", true), nil))
+		require.That(t, cmd != nil && cmd() == nil, "missing continuation", i)
+		reply := <-m.conn.Events()
+		wantPages(t, d, query)
+		tick = historyTick(t, m)
+		if i == 1 {
+			// A failed sidebar read is not evidence for the picker.
+			d.on(proto.MethodSessionsList, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
+			drain(t, m, m.update(tick))
+			wantRefresh(t, d)
+		}
+		cmd = m.receive(reply)
+	}
+	// Even a change during the trailing read cannot start an inline
+	// retry cycle. Only the new change's debounce can drive another RPC.
+	require.That(t, cmd == nil && !p.resumeBusy && len(p.options) == 20 && p.selected == 19, "lost place or retried inline")
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		q, _ := decode[proto.SessionsListParams](f.Params)
+		if q.ByLastUser {
+			return first, nil
+		}
+		page := titlePage("Available", false)
+		page.Next = "last"
+		return page, nil
+	})
+	drain(t, m, m.update(tick))
+	wantRefresh(t, d, query)
+	require.That(t, !p.resumeBusy && len(p.options) == 22 && p.options[20].label == "Available" && p.selected == 19 && p.nextPage == "last")
+}
+
 func TestResumeLateArchive(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")

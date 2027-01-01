@@ -73,7 +73,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
 	q := proto.SessionsListParams{ProjectCwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: true}
 	q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
-	p.resumeBusy, p.resumeDirty, p.resumeRetried = true, false, false
+	p.resumeBusy, p.resumeDirty, p.resumeCheck = true, false, nil
 	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
 }
 
@@ -237,18 +237,15 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	}
 	// Change hints cover every project. Recheck this cursor once, but
 	// don't make progress depend on the whole daemon going quiet.
-	if p.resumeDirty && !p.resumeRetried {
-		cmd := m.resumePage(p, r.cursor)
-		p.resumeRetried = true
-		return cmd
+	if p.resumeDirty && p.resumeCheck == nil {
+		return m.recheckResume(p, r.cursor)
 	}
-	dirty := p.resumeDirty
-	p.resumeBusy, p.resumeDirty = false, false
+	p.resumeBusy = false
 	selected, _ := p.chosen()
 	now := time.Now()
 	if !p.hidden {
 		// Only a fresh page can supply titles or confirm a restore.
-		if !dirty {
+		if !p.resumeDirty {
 			m.updateSideChoices(func() {
 				m.listedPage(v)
 				m.hydrateTitles(m.summaries, v.Sessions)
@@ -295,6 +292,11 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	previous := p.mergeResumePage(r.cursor, v, page)
 	p.resumeRestart = false
 	m.showResumeOptions(p, selected.value)
+	if p.resumeDirty {
+		p.resumeCheck.previous = previous
+		return m.finishResumeCheck(p)
+	}
+	p.resumeCheck = nil
 	if previous >= 0 {
 		return m.resumePage(p, p.resumePages[previous].cursor)
 	}

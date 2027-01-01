@@ -408,7 +408,7 @@ func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
 	if refresh || r.group != "" || r.cursor != "" {
 		return follow
 	}
-	titles := tea.Batch(m.requestTabTitles(), follow)
+	titles := tea.Batch(m.requestTabTitles(), follow, m.resumeHead(l.Sessions))
 	if m.startup {
 		if !m.cwdChecked {
 			// The project may still move to this client's workspace; decide

@@ -128,7 +128,7 @@ func resumeEdited(m *Model, p *popup) tea.Cmd {
 	// Invalidate the previous query immediately, not when the timer fires.
 	m.popupVersion++
 	p.version = m.popupVersion
-	p.resumePages, p.nextPage = nil, ""
+	p.resumePages, p.nextPage, p.resumeCheck = nil, "", nil
 	p.resumeBusy, p.resumeDirty, p.resumeRestart = true, false, false
 	p.options = []option{{label: m.tr("Searching…", "搜索中…"), disabled: true}}
 	p.help = m.resumeHint(p)
@@ -200,7 +200,7 @@ func (m *Model) pruneResume() {
 // page. A changed membership invalidates that cursor (list_changed).
 func (m *Model) refreshChangedResume() tea.Cmd {
 	p := m.findPopup("resume")
-	if p == nil || !p.resumeDirty || p.resumeBusy {
+	if p == nil || !p.resumeDirty || p.resumeBusy || p.resumeCheck != nil {
 		return nil
 	}
 	p.resumeDirty = false
@@ -210,6 +210,57 @@ func (m *Model) refreshChangedResume() tea.Cmd {
 	m.popupVersion++
 	p.version = m.popupVersion
 	return m.resumePage(p, p.resumePages[len(p.resumePages)-1].cursor)
+}
+
+// Only the first collision gets an immediate retry. If another hint
+// overtakes it, publish the page and rendezvous with the debounced history
+// head. Either reply can arrive first; neither waits for a quiet daemon.
+type resumeCheck struct {
+	cursor   string
+	previous int // next pending title page after this one is confirmed
+	version  uint64
+	head     []proto.SessionSummary
+}
+
+func (m *Model) recheckResume(p *popup, cursor string) tea.Cmd {
+	cmd := m.resumePage(p, cursor)
+	p.resumeCheck = &resumeCheck{cursor: cursor}
+	return cmd
+}
+
+func (m *Model) resumeHead(rows []proto.SessionSummary) tea.Cmd {
+	p := m.findPopup("resume")
+	if p == nil || !p.resumeDirty || p.resumeCheck == nil {
+		return nil
+	}
+	p.resumeCheck.version, p.resumeCheck.head = m.historyVersion, rows
+	return m.finishResumeCheck(p)
+}
+
+func (m *Model) finishResumeCheck(p *popup) tea.Cmd {
+	c := p.resumeCheck
+	if p.resumeBusy || c.version != m.historyVersion {
+		return nil
+	}
+	p.resumeCheck, p.resumeDirty = nil, false
+	// A current head can confirm the displayed rows, not prove archive
+	// by omission. Ask the picker itself about missing or pending rows.
+	last := p.resumePages[len(p.resumePages)-1]
+	if p.hidden || last.cursor != c.cursor || last.waiting || last.start >= len(p.options) {
+		return m.recheckResume(p, c.cursor)
+	}
+	for _, o := range p.options[last.start:] {
+		row, ok := o.data.(proto.SessionSummary)
+		if !ok || row.LogicalID == "" || !slices.ContainsFunc(c.head, func(s proto.SessionSummary) bool {
+			return s.LogicalID == row.LogicalID && s.Modified == row.Modified && summaryText(s) == summaryText(row)
+		}) {
+			return m.recheckResume(p, c.cursor)
+		}
+	}
+	if c.previous >= 0 {
+		return m.resumePage(p, p.resumePages[c.previous].cursor)
+	}
+	return nil
 }
 
 // Replace a refreshed page in place. Only revisit earlier pages that still

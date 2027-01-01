@@ -256,6 +256,9 @@ func (m *Model) recentFailed(s *daemonScope, r request, err error) tea.Cmd {
 		return m.loadRecent(s, r.group, "")
 	}
 	p.cancel()
+	if s == nil && r.group == "" && r.cursor == "" {
+		return m.resumeHead(nil)
+	}
 	var e *proto.Error
 	if r.cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
 		p.next = "" // keep the current view until the replacement head arrives
