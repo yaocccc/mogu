@@ -4,15 +4,31 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/yaocccc/mogu/internal/daemon/preview"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 func previewNotFound() error { return problem(proto.CodeNotFound, "preview not found") }
 
+func previewError(err error) error {
+	var reason string
+	switch err {
+	case nil:
+		return nil
+	case preview.ErrUnsupported:
+		reason = "unsupported"
+	case preview.ErrTooLarge:
+		reason = "too_large"
+	default:
+		return previewNotFound()
+	}
+	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: "file preview unavailable"}
+}
+
 // Go straight to the subscribed actor. In particular, never run a native
 // command, probe a draft, start a writer or extend its idle timeout.
 func (s *Server) previewFile(p *peer, f proto.Frame) error {
-	if !previewSupported {
+	if !preview.Supported {
 		return problem(proto.CodeUnknownMethod, "unknown method")
 	}
 	var v proto.FSPreviewParams
@@ -51,8 +67,8 @@ func (h *handle) startPreview(p *peer, id uint64, v proto.FSPreviewParams) {
 	}
 	release := func() { <-h.s.previewSlots }
 	h.ops.Go(func() {
-		result, err := readFilePreview(cwd, v.Path)
-		msg := replyMessage(id, result, err)
+		result, err := preview.Read(cwd, v.Path)
+		msg := replyMessage(id, proto.FSPreviewResult(result), previewError(err))
 		if !h.post(func() {
 			if !h.canPreview(p, cwd, epoch) {
 				release()

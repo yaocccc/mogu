@@ -138,6 +138,26 @@ class TestPlanUnit(unittest.TestCase):
                     self.assertFalse(plan["e2e"]["all"])
                     self.assertEqual(plan["e2e"]["specs"], want_specs)
 
+    def test_daemon_feature_packages(self):
+        # A change confined to a moved implementation still exercises its
+        # daemon callers under -race and the same dedicated browser suite.
+        for pkg, spec in (("preview", "file-preview"),):
+            with self.subTest(pkg=pkg), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                make_fixture(root)
+                path = f"internal/daemon/{pkg}/feature.go"
+                write_files(root, {
+                    "go.mod": "module example.invalid/features\n\ngo 1.26\n",
+                    "internal/daemon/feature.go": f'package daemon\nimport _ "example.invalid/features/internal/daemon/{pkg}"\n',
+                    path: f"package {pkg}\n",
+                })
+                plan = tp.build_plan(root, [{"status": "M", "path": path}], "HEAD")
+                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs"])
+                self.assertEqual({p["pkg"]: p["mode"] for p in plan["go"]["packages"]}, {
+                    "./internal/archtest": "test", "./internal/daemon": "test-race",
+                    f"./internal/daemon/{pkg}": "test-race",
+                })
+
     def test_go_delete_and_rename_edge_cases(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

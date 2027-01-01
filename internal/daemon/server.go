@@ -28,6 +28,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/daemon/preview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/version"
@@ -204,7 +205,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.info.Features = []string{}
-	if previewSupported {
+	if preview.Supported {
 		s.previewSlots = make(chan struct{}, 4)
 	}
 	s.byLogical = make(map[string]*handle)

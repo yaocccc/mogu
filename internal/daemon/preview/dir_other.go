@@ -1,7 +1,7 @@
 //go:build unix && !linux
 
-package daemon
+package preview
 
 import "golang.org/x/sys/unix"
 
-const previewDirAccess = unix.O_RDONLY
+const dirAccess = unix.O_RDONLY
