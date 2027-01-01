@@ -664,6 +664,11 @@ func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render
 // sidebarView renders the sidebar (w×h cells) as rows.
 func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices, layout := m.sidebarLayout(h)
+	// A live update can hide the parent while the pointer is inside its
+	// tooltip. Recheck the cached title against the rows we're about to draw.
+	if tip := m.side.tooltip; tip != nil && choices.tooltipTarget(tip.item) == nil {
+		m.side.tooltip = nil
+	}
 	m.lay.sideMenuRow = layout.HistoryStart // the grouping button is on the first heading
 	if d := m.picker; d != nil && d.actionsOnly {
 		root := filepath.Clean(m.projects[d.more].Cwd)

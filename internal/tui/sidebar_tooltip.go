@@ -82,7 +82,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		return sidebarTooltip{}, false
 	}
 	item := choices.items[choice-sideList]
-	if item.row.Kind != "" || item.scope != m.sidebarScope() && item.scope != &m.daemonScope {
+	if item.row.Kind != "" || item.hidden || item.scope != m.sidebarScope() && item.scope != &m.daemonScope {
 		return sidebarTooltip{}, false
 	}
 	entry := item.entry
@@ -180,6 +180,21 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	return box
 }
 
+// A waiting child can keep a row with the same identity after its parent
+// was archived. That placeholder is not a target for session management.
+func (s sideChoices) tooltipTarget(item *sideItem) *sideItem {
+	for n := range s.items {
+		i := &s.items[n]
+		if item.same(*i) {
+			if i.hidden {
+				return nil
+			}
+			return i
+		}
+	}
+	return nil
+}
+
 // tooltipClick handles a click while a tooltip is shown; handled reports
 // whether the click landed inside it (clicks there never reach the sidebar).
 func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
@@ -191,10 +206,8 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 	if archive.contains(x, y) || remove.contains(x, y) {
 		m.side.tooltip = nil
 		// The list may have regrouped while the pointer crossed the tooltip.
-		for _, i := range m.sideChoices().items {
-			if box.item.same(i) {
-				return m.editSide(i, render.Variant(archive.contains(x, y), m.askArchive, m.askDelete)), true
-			}
+		if i := m.sideChoices().tooltipTarget(box.item); i != nil {
+			return m.editSide(*i, render.Variant(archive.contains(x, y), m.askArchive, m.askDelete)), true
 		}
 		return nil, true
 	}

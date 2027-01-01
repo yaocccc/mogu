@@ -341,6 +341,11 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 		t.Fatalf("lost archived request: %+v", rows)
 	}
 	mustNotContain(t, m, "Private", "Archived")
+	move(m, 3, historyY(m, "owner"))
+	if box, ok := m.sidebarTooltipBox(); ok {
+		archive, remove := box.actions()
+		t.Fatalf("archived request offered management actions: %+v %+v", archive, remove)
+	}
 	nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
 	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
@@ -357,6 +362,33 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 	if rows := m.sidebarSessions(); len(rows) != 0 {
 		t.Fatal("archived work remained visible", rows)
 	}
+}
+
+func TestSidebarArchivedTooltipRefresh(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private"}}
+	move(m, 3, historyY(m, "owner"))
+	box, ok := m.sidebarTooltipBox()
+	archive, remove := box.actions()
+	if !ok || archive.w == 0 || remove.w == 0 {
+		t.Fatal("expected a visible parent's tooltip with both actions")
+	}
+	move(m, remove.x, remove.y)
+	mustContain(t, m, "Private", "Archive", "Delete")
+
+	// The live update precedes the next history refresh. The pointer hasn't
+	// moved, but the old tooltip is no longer entitled to show the parent.
+	drain(t, m, m.acceptLive([]proto.SessionInfo{
+		{Session: "main", LogicalID: "owner", Title: "Private", Hidden: true},
+		{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting, Hidden: true},
+	}))
+	mustContain(t, m, "Subtask waiting")
+	mustNotContain(t, m, "Private", "Archive", "Delete")
+	if cmd, _ := m.tooltipClick(remove.x, remove.y); cmd != nil || m.top() != nil {
+		t.Fatal("stale tooltip can still edit the parent")
+	}
+	noQueuedRequest(t, d)
 }
 
 func TestSidebarChildOffPage(t *testing.T) {
