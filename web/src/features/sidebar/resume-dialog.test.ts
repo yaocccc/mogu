@@ -746,6 +746,19 @@ it('rejects a stale preview and never resubmits when an empty preview gains a ch
   expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
 })
 
+it('explains a native deletion refusal without retrying or showing the daemon message', async () => {
+  const env = await boot()
+  const { deleteSession } = await import('./actions')
+  const { ui } = await import('@/stores/ui')
+  const pending = deleteSession({ logicalId: 'a', file: '/history', title: 'A' })
+  await env.fail(Methods.SessionsDelete, 'unavailable', 'native_mutation_unavailable', 'private path')
+  await pending
+  expect(ui.toasts.at(-1)?.text).toMatch(/running tasks.*unresolved sends.*native history/)
+  expect(ui.toasts.at(-1)?.text).not.toContain('private path')
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+  expect(ui.layers).toHaveLength(0)
+})
+
 it('stops before confirmation when the preview fails or lacks the cascade credential', async () => {
   const env = await boot()
   const { askDelete } = await import('./actions')

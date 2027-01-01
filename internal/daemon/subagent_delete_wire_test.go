@@ -317,6 +317,70 @@ func TestDeleteSubagentsStaleEmpty(t *testing.T) {
 	e.w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, nil)
 }
 
+func TestDeleteSubagentsReconcilesOnlyConfirmedGroup(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent)
+	child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "/controller-hold"})
+	e.stop()
+	restartEdge(t, &e.edgeFixture)
+
+	params := proto.SessionsDeleteParams{File: parent.File}
+	del := confirmGroup(t, e.w, params, 1)
+	requireDeleteReason(t, e.w, params, "subagents_changed")
+	for _, id := range []string{"initial", child.OperationID} {
+		op := e.op(id)
+		require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
+	}
+	// The child passes preflight first. A damaged parent must prevent all
+	// removals without undoing the child's verified receipt.
+	children := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent.LogicalID})
+	require.That(t, len(children.Sessions) == 1 && children.Sessions[0].LogicalID == child.LogicalID, children)
+	original, err := os.Stat(parent.File)
+	require.NoError(t, err)
+	appendNativeFixture(t, parent.File, `{"type":"message"`)
+	requireDeleteReason(t, e.w, del, "native_mutation_unavailable")
+	for _, file := range []string{parent.File, children.Sessions[0].File} {
+		_, err := os.Stat(file)
+		require.NoError(t, err)
+	}
+	settled, pending := e.op(child.OperationID), e.op("initial")
+	require.That(t, settled.State == "failed" && settled.Reason == "interrupted", settled)
+	require.That(t, pending.State == "accepted" && pending.Reason == "terminal_unknown", pending)
+
+	require.NoError(t, os.Truncate(parent.File, original.Size()))
+	del = confirmGroup(t, e.w, params, 1)
+	e.w.call(proto.MethodSessionsDelete, del, nil)
+	parentOp := e.op("initial")
+	require.That(t, parentOp.State == "failed" && parentOp.Reason == "interrupted" && e.op(child.OperationID) == settled, parentOp)
+	requirePiGone(t, e.w, child.LogicalID)
+	requirePiGone(t, e.w, parent.LogicalID)
+	e.requirePiInputs(t, "/fixture-hold", "/controller-hold")
+}
+
+func TestDeleteSubagentsRejectedParentKeepsIdleChild(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent)
+	child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+	e.await(t, child.OperationID, "completed")
+	e.stop()
+	appendNativeFixture(t, parent.File, `{"type":"message"`)
+	restartEdge(t, &e.edgeFixture)
+
+	h := coldEdge(t, e.edgeFixture, child.LogicalID)
+	e.submitCompleted(t, h.Session, e.pi, "child-local", "after restart")
+	waitChildIdle(t, e.w, h.Session, child.LogicalID)
+	pid, inputs := e.piCalls(t)
+	pending := e.op("initial")
+	require.That(t, pending.State == "accepted" && pending.Reason == "terminal_unknown", pending)
+
+	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{File: parent.File}, 1)
+	requireDeleteReason(t, e.w, del, "native_mutation_unavailable")
+	m := e.w.snapshot(h.Session).Meta
+	require.That(t, m.Phase == proto.PhaseLive && !m.Busy && pid > 0 && alive(pid), m.Phase, pid)
+	require.That(t, e.op("initial") == pending, "parent receipt changed")
+	e.requirePiInputs(t, inputs...)
+}
+
 func TestDeleteSubagentsBusy(t *testing.T) {
 	e := newDelegateControl(t, false)
 	parent := e.awaitPublished(t, e.parent)

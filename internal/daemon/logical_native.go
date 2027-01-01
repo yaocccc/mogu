@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -66,6 +67,14 @@ func (s *Server) planFileDeletion(ctx context.Context, p *sessionDeletion, selec
 	}
 	record := func() error { return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key) }
 	p.run = func(commit nativeCommit, preflight bool) error {
+		// Direct deletion skips cold open. With the logical ID reserved, read
+		// idle evidence before taking the global disk lock, never during group
+		// commit. The normal mutation checks below still have to pass.
+		if !commit.fromHandle && (!p.group || preflight) && errors.Is(p.check(ctx), catalog.ErrUnresolved) {
+			if st, err := os.Lstat(file); err == nil && selected.Matches(st) {
+				s.reconcileOpen(ctx, row.ID, file, st)
+			}
+		}
 		if commit.selected == nil {
 			s.disk.Lock()
 			defer s.disk.Unlock()
