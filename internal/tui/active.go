@@ -125,10 +125,13 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 		}
 	}
 	parents := make(map[string]proto.SessionSummary)
+	discovered := false
 	for _, r := range live {
 		delete(s.hidden, r.LogicalID)
 		if id := r.DelegatedBy; id != "" && sidebar.VisibleStatus(r) != "" {
-			parents[id] = s.parents[id]
+			cached, known := s.parents[id]
+			parents[id] = cached
+			discovered = discovered || !known
 		}
 	}
 	if len(parents) > 0 {
@@ -139,12 +142,16 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 				s.hideUntilListed(r.LogicalID)
 			}
 		}
-		// A parked page may predate an archive or still be refreshing.
-		// Do not use it to seed a newly discovered parent's title.
-		if s.cards == nil {
+		if s.cards == nil || discovered {
 			for _, h := range s.recent {
-				if cached, ok := parents[h.LogicalID]; ok && cached.LogicalID == "" {
-					parents[h.LogicalID] = h
+				id := h.LogicalID
+				if cached, ok := parents[id]; ok && cached.LogicalID == "" {
+					// A parked page can confirm a past send, not current
+					// visibility. Leave the ID empty to require a lookup.
+					if s.cards != nil {
+						h = proto.SessionSummary{LastUserAt: max(h.LastUserAt, cached.LastUserAt)}
+					}
+					parents[id] = h
 				}
 			}
 		}
@@ -195,6 +202,8 @@ func (s *daemonScope) listedVisible(row proto.SessionSummary, pending bool) {
 		if pending {
 			retainPageTitle(&row, cached)
 		}
+		// Title lookups need not include the byLastUser page's send time.
+		row.LastUserAt = max(row.LastUserAt, cached.LastUserAt)
 		s.parents[id] = row
 		if s.hasWriter(id) {
 			return // the live writer owns visibility until it leaves

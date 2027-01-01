@@ -533,6 +533,49 @@ func TestSidebarChildOffPage(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarParentLookupKeepsSendOrder(t *testing.T) {
+	m, d := wideFixture(t)
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Owner", LastUserAt: 30}
+	other := proto.SessionSummary{LogicalID: "other", Title: "Other", LastUserAt: 20}
+	m.recent = []proto.SessionSummary{owner, other}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{
+		{LogicalID: "a", DelegatedBy: "other", Status: proto.StatusWorking},
+		{LogicalID: "b", DelegatedBy: "owner", Status: proto.StatusWaiting},
+	}))
+	if got := sessionNames(m); !slices.Equal(got, []string{"Owner", "Other"}) {
+		t.Fatal("initial send order", got)
+	}
+
+	// The parent falls off the page. Its ID lookup can rename it, but
+	// unlike a byLastUser page it need not contain the send timestamp.
+	last := owner.LastUserAt
+	for _, stamp := range []int64{0, 10, 40, 0} {
+		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+			q, _ := decode[proto.SessionsListParams](f.Params)
+			if len(q.LogicalIDs) != 0 {
+				renamed := proto.SessionSummary{LogicalID: "owner", Title: "Renamed", LastUserAt: stamp}
+				return proto.SessionsListResult{Sessions: []proto.SessionSummary{renamed}, Total: 1}, nil
+			}
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{other}, Next: "more", Total: 2}, nil
+		})
+		drain(t, m, m.history())
+		wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+		last = max(last, stamp)
+		if got := sessionNames(m); !slices.Equal(got, []string{"Renamed", "Other"}) {
+			t.Fatalf("lookup with LastUserAt=%d changed confirmed order: %v", stamp, got)
+		}
+		if got := m.sidebarSessions()[0].entry.sum.LastUserAt; got != last {
+			t.Fatalf("after lookup with LastUserAt=%d: got %d, want %d", stamp, got, last)
+		}
+	}
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
+	press(t, m, key(tea.KeyEnter))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != "owner" {
+		t.Fatalf("Enter opened %q instead of the renamed parent", opened.LogicalID)
+	}
+	wantSubscription(t, d, "owner")
+}
+
 func TestSidebarChildParentVisibilityRefresh(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
