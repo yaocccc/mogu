@@ -38,6 +38,7 @@ type sideSource struct {
 	lang      i18n.Language
 	byProject bool
 	offline   bool
+	recheck   bool
 }
 
 type sideChoices struct {
@@ -148,6 +149,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab, host string) sideSource {
 	src := sideSource{
 		scope: s, live: items, host: host, now: time.Now().Add(s.skew), lang: m.opts.Theme.Language,
 		byProject: m.opts.SidebarByProject, offline: w != nil && (w.refused || w.incompatible || w.retry > 0),
+		recheck: w != nil && w.titleBusy,
 	}
 	src.mergeRunning(s == &m.daemonScope, s == m.workspace)
 	return src
@@ -198,6 +200,11 @@ func (src *sideSource) mergeRunning(foreground, workspace bool) {
 			n = len(items)
 			items = append(items, sideItem{scope: s})
 			items[n].entry.sum.LogicalID = parent
+		}
+		// A parked page is not proof of visibility while the parent is
+		// unverified. Mask only this projection, not the cached page.
+		if !foreground && (src.recheck || s.parents[parent].LogicalID == "") && !s.hasWriter(parent) {
+			items[n].hidden = true
 		}
 		items[n].activity.AddChild(child.LogicalID, status)
 	}

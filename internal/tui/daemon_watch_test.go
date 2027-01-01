@@ -635,7 +635,7 @@ func clickWatchedChild(t *testing.T, m *Model, remote *fakeDaemon, key string) {
 }
 
 func TestWatchStaleRecentParentVisibility(t *testing.T) {
-	for _, scenario := range []string{"parked", "refreshing workspace", "writer left"} {
+	for _, scenario := range []string{"parked", "refreshing workspace", "click during refresh", "writer left"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, front := wideFixture(t)
 			m.setLanguage("en")
@@ -659,8 +659,11 @@ func TestWatchStaleRecentParentVisibility(t *testing.T) {
 			msg := watchMsg{watch: w, conn: c, info: info}
 			var page tea.Cmd
 			switch scenario {
-			case "refreshing workspace":
+			case "refreshing workspace", "click during refresh":
 				m.workspace = s
+				move(m, 3, sessionY(m, 0))
+				_, ok := m.sidebarTooltipBox()
+				require.That(t, ok, "expected a tooltip before the live update")
 				change := msg
 				change.recent = true
 				refresh := m.receiveWatch(change)
@@ -676,8 +679,28 @@ func TestWatchStaleRecentParentVisibility(t *testing.T) {
 			msg.live = []proto.SessionInfo{child}
 			cmd := m.receiveWatch(msg)
 			if page != nil {
-				m.watchRecentReady(page().(watchRecentMsg))
+				// Neither the new head nor the ID lookup has arrived. The
+				// previous page must not supply a title or a parent target.
+				if got := sessionNames(m); !slices.Equal(got, []string{"Subtask waiting"}) {
+					t.Errorf("unverified workspace page exposed %v", got)
+				}
+				move(m, 3, sessionY(m, 0))
+				if _, ok := m.sidebarTooltipBox(); ok {
+					t.Error("unverified parent offered management actions")
+				}
+				head := page().(watchRecentMsg)
 				wantPages(t, remote, proto.SessionsListParams{ByLastUser: true})
+				if scenario == "click during refresh" {
+					titles := watchStep(t, cmd().(tea.BatchMsg)[0])
+					wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+					clickWatchedChild(t, m, remote, url)
+					drain(t, m, m.watchRecentReady(head))
+					drain(t, m, m.receiveWatch(titles))
+					noQueuedRequest(t, remote)
+					noQueuedRequest(t, front)
+					return
+				}
+				m.watchRecentReady(head)
 			}
 			if !w.titleBusy {
 				t.Fatal("stale page prevented parent lookup", sessionNames(m))
@@ -696,19 +719,102 @@ func TestWatchStaleRecentParentVisibility(t *testing.T) {
 			if _, ok := m.sidebarTooltipBox(); ok {
 				t.Fatal("archived parent offered management actions")
 			}
-			clickAt(t, m, 3, y)
-			require.That(t, m.daemonKey() == url && m.cur.logicalID == "child" && m.cur.ready, "click did not open the remote child")
-			var opened []string
-			for _, f := range queued(remote) {
-				if f.Method == proto.MethodSessionOpen {
-					p, err := decode[proto.SessionOpenParams](f.Params)
-					require.NoError(t, err)
-					opened = append(opened, p.LogicalID)
-				}
-			}
-			require.That(t, slices.Equal(opened, []string{"child"}), opened)
+			clickWatchedChild(t, m, remote, url)
 			noQueuedRequest(t, front)
 		})
+	}
+}
+
+func TestWatchWorkspaceParentRecheck(t *testing.T) {
+	m, front := wideFixture(t)
+	m.setLanguage("en")
+	m.running = []proto.SessionInfo{{LogicalID: "b", Title: "Other", Status: proto.StatusWorking, LastUserAt: 20}}
+	host, remote := modelFixture(t)
+	s := host.parkScope()
+	s.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Private", LastUserAt: 30}}
+	w := &daemonWatch{item: s.item(), online: true, conn: host.conn}
+	m.workspace, m.parked[s.key], m.watches[s.key] = s, s, w
+	msg := watchMsg{watch: w, conn: host.conn, info: s.info}
+	msg.live = []proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}}
+	lookup := proto.SessionsListParams{LogicalIDs: []string{"owner"}}
+	answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Private"})
+	first := m.receiveWatch(msg)().(tea.BatchMsg)
+	m.receiveWatch(watchStep(t, first[0]))
+	wantPages(t, remote, lookup)
+	require.That(t, slices.Equal(sessionNames(m), []string{"Private", "Other"}), sessionNames(m))
+	move(m, 3, sessionY(m, 0))
+	box, ok := m.sidebarTooltipBox()
+	archive, remove := box.actions()
+	require.That(t, ok && archive.w > 0 && remove.w > 0, "verified owner had no controls")
+	move(m, remove.x, remove.y)
+	mustContain(t, m, "Private", "Archive", "Delete")
+
+	// The owner was previously verified, but either a peer archive
+	// or a change in page membership could have produced this hint.
+	msg.recent = true
+	batch := m.receiveWatch(msg)().(tea.BatchMsg)
+	if got := sessionNames(m); !slices.Equal(got, []string{"Other", "Subtask waiting"}) {
+		t.Errorf("cached parent exposed during recheck: %v", got)
+	}
+	if _, ok := m.sidebarTooltipBox(); ok {
+		t.Error("cached parent kept its controls during recheck")
+	}
+	if cmd, handled := m.tooltipClick(remove.x, remove.y); cmd != nil || handled || m.top() != nil {
+		t.Error("old Delete control intercepted a click during recheck")
+	}
+	move(m, 3, historyY(m, "owner"))
+	if _, ok := m.sidebarTooltipBox(); ok {
+		t.Error("the neutral entry offered parent controls")
+	}
+	mustNotContain(t, m, "Private", "Archive", "Delete")
+	remote.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}, Next: "more"}, nil))
+	m.watchRecentReady(batch[0]().(watchRecentMsg))
+	wantPages(t, remote, proto.SessionsListParams{ByLastUser: true})
+	answerActive(remote, proto.SessionSummary{LogicalID: "owner", Title: "Renamed"})
+	m.receiveWatch(watchStep(t, batch[1]))
+	wantPages(t, remote, lookup)
+	if got := sessionNames(m); !slices.Equal(got, []string{"Renamed", "Other"}) || m.sidebarSessions()[0].entry.sum.LastUserAt != 30 {
+		t.Errorf("off-page parent lost confirmed send: %v", got)
+	}
+	noQueuedRequest(t, front)
+}
+
+func TestWatchChildEndsDuringRecheck(t *testing.T) {
+	for _, archived := range []bool{true, false} {
+		m, front := wideFixture(t)
+		m.setLanguage("en")
+		host, remote := modelFixture(t)
+		owner := proto.SessionSummary{LogicalID: "owner", Title: "Private"}
+		host.recent = []proto.SessionSummary{owner}
+		drain(t, host, host.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}}))
+		s := host.parkScope()
+		w := &daemonWatch{item: s.item(), online: true, conn: host.conn}
+		m.workspace, m.parked[s.key], m.watches[s.key] = s, s, w
+		change := watchMsg{watch: w, conn: host.conn, info: s.info, recent: true}
+		replies := m.receiveWatch(change)().(tea.BatchMsg)
+		require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting"}), sessionNames(m))
+
+		// The child disappears before the lookup and the head arrive.
+		m.receiveWatch(watchMsg{watch: w, conn: host.conn, info: s.info})
+		if got := sessionNames(m); len(got) != 0 {
+			t.Errorf("finishing the child released an unverified parent: %v", got)
+		}
+		result := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
+		var want []string
+		if !archived {
+			result.Sessions, result.Total = []proto.SessionSummary{owner}, 1
+			want = []string{"Private"}
+		}
+		remote.on(proto.MethodSessionsList, fixedReply(result, nil))
+		m.receiveWatch(watchStep(t, replies[1]))
+		wantPages(t, remote, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+		if got := sessionNames(m); !slices.Equal(got, want) {
+			t.Errorf("lost completed lookup for retired parent, archived=%v: %v", archived, got)
+		}
+		m.watchRecentReady(replies[0]().(watchRecentMsg))
+		wantPages(t, remote, proto.SessionsListParams{ByLastUser: true})
+		require.That(t, slices.Equal(sessionNames(m), want), sessionNames(m))
+		noQueuedRequest(t, front)
 	}
 }
 

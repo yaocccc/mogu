@@ -175,15 +175,18 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	// Title calls run alongside the event reader; never start a second reader.
 	if v.titles != nil {
+		defer m.restoreSideFocus()()
 		w.titleBusy = false
 		// Keep unrelated card titles, but let the newer lookup decide
 		// whether each parent is still visible.
 		if w.titleRefresh {
-			for id := range s.parents {
-				delete(v.titles, id)
+			for id, tab := range v.titles {
+				if _, parent := s.parents[id]; parent || tab == 0 {
+					delete(v.titles, id)
+				}
 			}
 		}
-		m.updateSideChoices(func() { s.updateTitles(s.tabs, v.titles, v.listed) })
+		s.updateTitles(s.tabs, v.titles, v.listed)
 		if w.titleRefresh {
 			w.titleRefresh = false
 			return m.watchTitles(s, w)
@@ -283,7 +286,7 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 	if len(tabs) == 0 {
 		return nil
 	}
-	w.titleBusy = true
+	m.updateSideChoices(func() { w.titleBusy = true })
 	life, c := m.ctx, w.conn
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 10*time.Second)
@@ -318,9 +321,10 @@ func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list p
 	rows := make(titleRows, len(list.Sessions))
 	rows.add(list.Sessions)
 	// Unlike a regular page, a complete indexed lookup accounts for
-	// every requested ID. Never infer a hide from a different batch.
-	for id := range s.parents {
-		if _, ok := requested[id]; !ok {
+	// every requested ID. A zero tab still identifies a requested
+	// parent even if the last child finished while the call was in flight.
+	for id, tab := range requested {
+		if _, parent := s.parents[id]; !parent && tab != 0 {
 			continue
 		}
 		if row := rows[id]; row != nil {
@@ -430,7 +434,17 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
+	previous := s.parents
 	needParents := s.setLive(live)
+	if w := m.watches[s.key]; w != nil && w.titleBusy {
+		// A finished child loses its neutral entry, not the protection
+		// against reading its parent's title from an unverified page.
+		for id := range previous {
+			if _, active := s.parents[id]; !active && !s.hasWriter(id) {
+				s.hideUntilListed(id)
+			}
+		}
+	}
 	needTitles := m.mergeLive(s, live, same, canUseHandles)
 	s.openedLive = true
 	return needTitles || needParents
