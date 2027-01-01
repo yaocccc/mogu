@@ -32,7 +32,7 @@ func TestSideEntriesOrder(t *testing.T) {
 	check("a", "b", "c")
 	m.running = append(m.running, proto.SessionInfo{LogicalID: "c", Session: "live", Modified: 4, Title: "Updated"})
 	rows := check("a", "b", "c")
-	require.That(t, rows[2].name == "Updated" && rows[2].sum.Modified == 4 && m.recent[2].Modified == 1, rows[2])
+	require.That(t, sessionLines(&m)[2].Name == "Updated" && rows[2].sum.Modified == 4 && m.recent[2].Modified == 1, rows[2])
 	m.running = m.running[:1]
 	m.recent[0].ParentLogicalID = "c"
 	m.recent[1].Modified = 2

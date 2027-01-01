@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -180,7 +181,7 @@ func (m *Model) editArchived(o option, remove bool) tea.Cmd {
 		return nil
 	}
 	if remove {
-		tg := summaryTarget(s, s.Session, m.summaryTitle(s))
+		tg := summaryTarget(s, s.Session, summaryTitle(s, m.opts.Theme.Language))
 		tg.archived = true
 		return m.askDelete(tg)
 	}
@@ -190,7 +191,7 @@ func (m *Model) editArchived(o option, remove bool) tea.Cmd {
 func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 	o, ok := p.chosen()
 	s, isSession := o.data.(proto.SessionSummary)
-	tg := summaryTarget(s, s.Session, m.summaryTitle(s))
+	tg := summaryTarget(s, s.Session, summaryTitle(s, m.opts.Theme.Language))
 	remove := m.opts.Keys.Match("app.session.delete", ch) || m.opts.Keys.Match("mogu.session.delete", ch)
 	match := m.opts.Keys.Matcher(ch)
 	// While more pages exist, moving down stops at the last loaded row
@@ -219,14 +220,14 @@ func summaryText(s proto.SessionSummary) string {
 	return line(s.Title)
 }
 
-func (m *Model) summaryTitle(s proto.SessionSummary) string {
+func summaryTitle(s proto.SessionSummary, lang i18n.Language) string {
 	if text := summaryText(s); text != "" {
 		return text
 	}
 	if s.LogicalID == "" && s.File != "" {
 		return baseName(s.File)
 	}
-	return m.tr("Untitled session", "未命名会话")
+	return lang.Text("Untitled session", "未命名会话")
 }
 
 func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
@@ -269,7 +270,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		}
 		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), checkoutLabel(p.resumeCwd, s.Cwd))
 		key := historyKey(s.LogicalID, s.File)
-		page = append(page, option{label: m.summaryTitle(s), short: m.daemonScope.backendShort(s.Source), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
+		page = append(page, option{label: summaryTitle(s, m.opts.Theme.Language), short: m.daemonScope.backendShort(s.Source), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}
 	if len(p.options) == 1 && p.options[0].disabled {
 		p.options = nil

@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -28,7 +29,6 @@ type sideEntry struct {
 	sum              proto.SessionSummary
 	session          string // running handle, if any
 	backend          string // owning backend instance ID on this daemon
-	name             string
 	workingStartedAt int64
 }
 
@@ -226,10 +226,10 @@ func (m *Model) editSide(i sideItem, edit func(target) tea.Cmd) tea.Cmd {
 		return nil
 	}
 	if i.scope == &m.daemonScope {
-		return edit(summaryTarget(e.sum, e.session, e.name))
+		return edit(summaryTarget(e.sum, e.session, i.row.Name))
 	}
 	if i.scope == m.workspace && (e.sum.LogicalID != "" || e.sum.File != "") {
-		return m.inWorkspace(true, func() tea.Cmd { return edit(summaryTarget(e.sum, "", e.name)) })
+		return m.inWorkspace(true, func() tea.Cmd { return edit(summaryTarget(e.sum, "", i.row.Name)) })
 	}
 	return m.notice(m.tr("Open this session first to rename or delete it", "请先打开该会话再改名或删除"))
 }
@@ -375,11 +375,11 @@ func (m *Model) inSideContent(x int) bool {
 	return m.lay.sideW > 0 && x >= s && x < s+w
 }
 
-func (m *Model) recentAge(now time.Time, modified int64) string {
+func (src *sideSource) recentAge(modified int64) string {
 	if modified <= 0 {
 		return ""
 	}
-	minutes := max(0, int(now.Sub(time.UnixMilli(modified)).Minutes()))
+	minutes := max(0, int(src.now.Sub(time.UnixMilli(modified)).Minutes()))
 	switch {
 	case minutes >= 1440:
 		return strconv.Itoa(minutes/1440) + "d"
@@ -388,7 +388,7 @@ func (m *Model) recentAge(now time.Time, modified int64) string {
 	case minutes > 0:
 		return strconv.Itoa(minutes) + "m"
 	default:
-		return m.tr("now", "刚刚")
+		return src.lang.Text("now", "刚刚")
 	}
 }
 
@@ -592,11 +592,11 @@ func (s *daemonScope) openTitle(t *tab) titleSource {
 }
 
 func (m *Model) tabName(t *tab) string {
-	return m.scopeTabName(&m.daemonScope, t, nil)
+	return m.daemonScope.scopeTabName(t, nil, m.opts.Theme.Language)
 }
 
 // Both the header and sidebar read the same tab, in its own daemon scope.
-func (m *Model) scopeTabName(s *daemonScope, t *tab, row *proto.SessionSummary) string {
+func (s *daemonScope) scopeTabName(t *tab, row *proto.SessionSummary, lang i18n.Language) string {
 	title := s.openTitle(t)
 	index := -1
 	if row == nil && (t.logicalID != "" || t.file != "") {
@@ -617,15 +617,15 @@ func (m *Model) scopeTabName(s *daemonScope, t *tab, row *proto.SessionSummary) 
 		return view.MessageTitle(line(t.echoes[0].text))
 	}
 	if start := s.recentPages.waitingStart(); start >= 0 && index >= start {
-		return m.tr("Loading…", "加载中…")
+		return lang.Text("Loading…", "加载中…")
 	}
 	if t.logicalID != "" {
-		return m.tr("Untitled session", "未命名会话")
+		return lang.Text("Untitled session", "未命名会话")
 	}
 	if t.file != "" {
 		return baseName(t.file)
 	}
-	return m.tr("New session", "新会话")
+	return lang.Text("New session", "新会话")
 }
 
 func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render.SidebarLayout) {

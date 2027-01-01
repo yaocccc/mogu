@@ -26,7 +26,7 @@ func TestSessionTitleFromDaemon(t *testing.T) {
 	// FirstMessage is for search only; empty display fields fall back to localized untitled.
 	require.That(t, summaryText(proto.SessionSummary{FirstMessage: "search only"}) == "")
 	m, _ := activeFixture(t)
-	require.That(t, m.summaryTitle(proto.SessionSummary{LogicalID: "id", FirstMessage: "search only"}) == m.tr("Untitled session", "未命名会话"))
+	require.That(t, summaryTitle(proto.SessionSummary{LogicalID: "id", FirstMessage: "search only"}, m.opts.Theme.Language) == m.tr("Untitled session", "未命名会话"))
 }
 
 func activeFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -178,9 +178,10 @@ func TestActiveRecoveredName(t *testing.T) {
 }
 
 func parkedTitle(m *Model, s *daemonScope, t *tab) string {
-	for _, item := range m.sideLive(s, nil) {
+	src := m.sideLive(s, nil, "")
+	for _, item := range src.live {
 		if item.tab == t {
-			row, _ := m.sessionItem(item, nil, "")
+			row, _ := src.sessionItem(item, nil)
 			return row.row.Name
 		}
 	}

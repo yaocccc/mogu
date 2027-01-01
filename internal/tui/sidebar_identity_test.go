@@ -2,6 +2,7 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -63,6 +64,35 @@ func TestSidebarDiscoveryAliases(t *testing.T) {
 	m.mergeLive(&m.daemonScope, []proto.SessionInfo{live}, true, true)
 	if len(m.tabs) != 2 || m.tabs[0] != x || x.logicalID != "old" || m.tabs[1].logicalID != "other" || m.tabs[1].summary == nil {
 		t.Fatal("conflicting logical sessions merged", m.tabs)
+	}
+}
+
+func TestSidebarSourceHistory(t *testing.T) {
+	// The workspace was parked. The watch can enrich its card by ID but
+	// cannot bind a new handle, override its status or claim it by path.
+	now := time.UnixMilli(1_000_000)
+	row := proto.SessionSummary{LogicalID: "owner", File: "/file", Title: "Saved", Modified: 1}
+	update := proto.SessionInfo{LogicalID: "owner", Session: "new", Modified: now.Add(-time.Minute).UnixMilli(), Status: proto.StatusWorking}
+	s := &daemonScope{
+		openedLive: true,
+		running: []proto.SessionInfo{
+			{File: row.File, Session: "unrelated", Title: "Not ours", Modified: now.UnixMilli()},
+			update,
+		},
+		recent: []proto.SessionSummary{row, {File: row.File}, row},
+	}
+	src := sideSource{scope: s, now: now, host: "Workspace", live: []sideItem{{scope: s, entry: sideEntry{sum: row}}}}
+	src.live[0].activity.Status = "done"
+	src.mergeRunning(false, true)
+	rows := src.history(s.recent)
+	if len(rows) != 1 || len(src.extras()) != 0 || rows[0].entry.session != "" || rows[0].scope != s {
+		t.Fatal("duplicate or misbound card", rows)
+	}
+	if r := rows[0].row; r.Name != "Saved" || r.Host != src.host || r.Status != "done" || r.Age != "1m" {
+		t.Fatal("untrusted watch metadata", r)
+	}
+	if s.recent[0] != row || s.running[1].Session != update.Session {
+		t.Fatal("projection changed the daemon's history or handle")
 	}
 }
 

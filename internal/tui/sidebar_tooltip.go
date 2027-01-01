@@ -130,7 +130,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if a, d := box.actions(); d.w > 0 {
 		firstWidth = max(0, render.Variant(a.w > 0, a.x, d.x)-box.x-3)
 	}
-	title := line(entry.name)
+	title := line(item.row.Name)
 	first := ansi.Truncate(title, firstWidth, "")
 	titleRows := []string{first}
 	if rest := strings.TrimSpace(strings.TrimPrefix(title, first)); rest != "" {
