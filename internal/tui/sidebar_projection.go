@@ -68,17 +68,10 @@ func sideMatch(items []sideItem, id, file, session string) int {
 }
 
 func (e *sideEntry) attach(r proto.SessionInfo) {
-	s := &e.sum
-	s.LogicalID, s.File = cmp.Or(s.LogicalID, r.LogicalID), cmp.Or(s.File, r.File)
-	s.Cwd, s.ProjectCwd = cmp.Or(s.Cwd, r.Cwd), cmp.Or(s.ProjectCwd, r.ProjectCwd)
-	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
-	s.Modified = max(s.Modified, r.Modified)
-	s.LastUserAt = max(s.LastUserAt, r.LastUserAt)
-	e.workingStartedAt = max(e.workingStartedAt, r.WorkingStartedAt)
-	if s.Title == "" || s.IndexName == "" && r.IndexName != "" {
-		s.IndexName, s.NativeName, s.Title = r.IndexName, r.NativeName, r.Title
+	if useTitle := sidebar.MergeLive(&e.sum, r); useTitle {
 		e.name = cmp.Or(liveTitle(r), e.name)
 	}
+	e.workingStartedAt = max(e.workingStartedAt, r.WorkingStartedAt)
 	e.backend = cmp.Or(e.backend, sessionOwnerBackend(r.Source, r.BackendID))
 	e.session = cmp.Or(e.session, r.Session)
 }
@@ -197,17 +190,10 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		}
 	}
 	if history != nil {
-		h := *history
-		h.Modified = max(h.Modified, e.sum.Modified)
-		h.LastUserAt = max(h.LastUserAt, e.sum.LastUserAt)
-		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
-		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
-
-		if e.sum.IndexName == "" && h.IndexName != "" {
-			e.name = summaryText(h)
+		if useTitle := sidebar.MergeHistory(&e.sum, *history); useTitle {
+			e.name = summaryText(e.sum)
 		}
-		e.backend = cmp.Or(sessionOwnerBackend(h.Source, ""), e.backend)
-		e.sum = h
+		e.backend = cmp.Or(sessionOwnerBackend(e.sum.Source, ""), e.backend)
 	}
 	h := e.sum
 	i.hidden = i.hidden || s.hidden[h.LogicalID]
