@@ -151,7 +151,11 @@ func (r Runner) inspect(ctx context.Context, cwd string) (project, error) {
 // registered checkout root has no entries.
 func (r Runner) List(ctx context.Context, cwd string) ([]Entry, error) {
 	p, err := r.inspect(ctx, cwd)
-	return p.entries, err
+	if err != nil {
+		// Entries can still include candidates that failed membership checks.
+		return nil, err
+	}
+	return p.entries, nil
 }
 
 // VerifyMember rechecks the project and a distinct canonical checkout.

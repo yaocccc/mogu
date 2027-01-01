@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -27,7 +28,18 @@ func TestWorktreesLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, len(p.entries) == 257 && p.entries[0].Cwd == project, "project plus 256 siblings")
 	add(filepath.Join(root, "overflow"))
-	_, err = parseWorktrees(project, records.String())
+	runner := Runner{Git: func(_ context.Context, cwd string, args ...string) (string, error) {
+		if cwd == project && args[0] == "rev-parse" {
+			return "true\n\n" + filepath.Join(project, ".git") + "\n", nil
+		}
+		if cwd == project && args[0] == "worktree" && args[1] == "list" {
+			return records.String(), nil
+		}
+		t.Fatalf("probed a candidate before enforcing the limit: %s %v", cwd, args)
+		return "", nil
+	}}
+	entries, err := runner.List(t.Context(), project)
 	e, ok := errors.AsType[*Error](err)
 	require.That(t, ok && e.Kind == Invalid, "must not silently truncate")
+	require.That(t, len(entries) == 0, "returned unverified candidates on error", len(entries))
 }

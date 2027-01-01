@@ -19,31 +19,43 @@ func TestWorktreeResetRejectsConcurrentCommit(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	repo := newRepo(t)
-	old, err := worktreeGit(t.Context(), repo, "rev-parse", "HEAD")
-	require.NoError(t, err)
+	tip := func(ref string) string {
+		t.Helper()
+		out, err := worktreeGit(t.Context(), repo, "rev-parse", ref)
+		require.NoError(t, err)
+		return strings.TrimSpace(out)
+	}
+	old := tip("HEAD")
 	gitIn(t, repo, "branch", "topic")
+	gitIn(t, repo, "commit", "--allow-empty", "-qm", "new base")
 	runner := worktreeRunner()
-	adds := 0
+	adds, updates := 0, 0
+	var concurrent string
 	runner.Git = func(ctx context.Context, cwd string, args ...string) (string, error) {
 		if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" {
 			// A commit lands after checkBranch but before the final ref update.
 			adds++
 			gitIn(t, repo, "commit", "--allow-empty", "-qm", "concurrent")
 			gitIn(t, repo, "branch", "-f", "topic")
+			concurrent = tip("topic")
+		}
+		if args[0] == "update-ref" {
+			updates++
+			require.That(t, args[len(args)-1] == old, "wrong expected tip", args)
 		}
 		return worktreeGit(ctx, cwd, args...)
 	}
 	path := filepath.Join(t.TempDir(), "checkout")
-	_, err = runner.Create(t.Context(), "", worktree.CreateParams{
-		Cwd: repo, Name: "topic", Path: path, OverwriteBranchHead: strings.TrimSpace(old),
+	_, err := runner.Create(t.Context(), "", worktree.CreateParams{
+		Cwd: repo, Name: "topic", Path: path, OverwriteBranchHead: old,
 	})
-	require.That(t, adds == 1 && errors.Is(worktreeError(err), errWorktreeAddFailed), "stale reset succeeded or retried", err)
+	require.That(t, adds == 1 && updates == 1, "expected one checkout and one compare-and-swap", adds, updates)
+	require.That(t, errors.Is(worktreeError(err), errWorktreeAddFailed), "stale reset succeeded", err)
 	ref, err := worktreeGit(t.Context(), path, "symbolic-ref", "HEAD")
 	require.NoError(t, err)
 	require.That(t, ref == "refs/heads/topic\n", "branch not claimed")
-	head, err := worktreeGit(t.Context(), repo, "rev-parse", "topic")
-	require.NoError(t, err)
-	require.That(t, head != old, "concurrent commit was overwritten")
+	head := tip("topic")
+	require.That(t, head != old && head == concurrent, "concurrent commit was overwritten", head, concurrent)
 }
 
 func TestWorktreeAddOutcomeUnknown(t *testing.T) {
