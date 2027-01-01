@@ -66,13 +66,6 @@ func (h *handle) toolDisplay(item view.Item) *view.ToolDisplay {
 	return r.DisplayFor(h.itemDriver(), item, h.toolScope())
 }
 
-func toolDisplayBytes(d *view.ToolDisplay) int {
-	if d == nil {
-		return 0
-	}
-	return len(`,"display":`) + len(marshal(d))
-}
-
 // Output blocks may depend on text even if all other native fields are
 // unchanged. Keep append-only deltas only when the projected item agrees.
 func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {

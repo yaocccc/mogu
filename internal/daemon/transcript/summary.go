@@ -84,20 +84,20 @@ func ToolSummary(v view.Item, budget int) (view.Item, int) {
 		s.ToolName = Prefix(s.ToolName, 64)
 	}
 	n := jsonBytes(s)
-	if n+2 > budget && s.Display != nil {
+	if !FitsItem(n, budget) && s.Display != nil {
 		s.Display = nil
 		n = jsonBytes(s)
 	}
-	if n+2 > budget {
+	if !FitsItem(n, budget) {
 		s.Text, s.ToolHint = Prefix(s.Text, 48), Prefix(s.ToolHint, 48)
 		n = jsonBytes(s)
 	}
-	if n+2 > budget {
+	if !FitsItem(n, budget) {
 		s.Text, s.ToolHint, s.ToolID = "", "", ""
 		s.ToolName = Prefix(s.ToolName, 64)
 		n = jsonBytes(s)
 	}
-	if n+2 > budget {
+	if !FitsItem(n, budget) {
 		s.ID = ""
 		n = jsonBytes(s)
 	}

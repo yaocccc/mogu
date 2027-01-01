@@ -11,10 +11,13 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/transcript"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+const minHistoryBytes = transcript.MinPageBytes
 
 func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes, maxHistoryBytes} {
@@ -46,7 +49,11 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			before = p.ItemBase
 		}
 	}
-	require.That(t, pageBudget(1) == minHistoryBytes && pageBudget(1<<30) == maxHistoryBytes, "unbounded page")
+	var h handle
+	for requested, want := range map[int]int{1: minHistoryBytes, 0: defaultHistoryBytes, 1 << 30: maxHistoryBytes} {
+		w := h.subscribeWindow(&proto.Snapshot{}, proto.SessionRef{MaxBytes: requested})
+		require.That(t, w.budget == want, "unbounded page", requested)
+	}
 }
 
 func TestOlderHistoryPageSize(t *testing.T) {

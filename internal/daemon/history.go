@@ -12,11 +12,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The budget bounds the JSON items array, not session metadata or the envelope.
 const (
-	defaultHistoryBytes   = 64 << 10
-	maxHistoryBytes       = 256 << 10
-	minHistoryBytes       = 1 << 10
+	defaultHistoryBytes   = transcript.DefaultPageBytes
+	maxHistoryBytes       = transcript.MaxPageBytes
 	maxHistoryItems       = 100
 	maxOlderItems         = 256 // explicit history reads only, never live patches
 	itemChunkBytes        = 32 << 10
@@ -69,7 +67,7 @@ func (w *transcriptWindow) rememberTail(start int, items []view.Item) {
 		}
 	}
 	for i, item := range items {
-		if item.Running && item.DeferredBytes > 0 && item.DeferredBytes+2 <= w.budget {
+		if item.Running && item.DeferredBytes > 0 && transcript.FitsItem(item.DeferredBytes, w.budget) {
 			maputil.Put(&w.compactTools, start+i, true)
 		}
 	}
@@ -80,18 +78,11 @@ func (w *transcriptWindow) rememberTail(start int, items []view.Item) {
 }
 
 func (h *handle) subscribeWindow(snap *proto.Snapshot, opts proto.SessionRef) *transcriptWindow {
-	w := &transcriptWindow{budget: pageBudget(opts.MaxBytes), lazyToolDetails: opts.LazyToolDetails, toolDisplay: opts.ToolDisplay}
+	w := &transcriptWindow{budget: transcript.PageBudget(opts.MaxBytes), lazyToolDetails: opts.LazyToolDetails, toolDisplay: opts.ToolDisplay}
 	page := h.historySlice(len(snap.Items), w.budget, maxHistoryItems, w)
 	snap.ItemBase, snap.Items = page.ItemBase, page.Items
 	w.rememberTail(page.ItemBase, page.Items)
 	return w
-}
-
-func pageBudget(n int) int {
-	if n == 0 {
-		return defaultHistoryBytes
-	}
-	return max(minHistoryBytes, min(n, maxHistoryBytes))
 }
 
 func (h *handle) itemSize(index int) int {
@@ -114,11 +105,11 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 	if w.lazyToolDetails && transcript.CanSummarize(item) {
 		return transcript.ToolSummary(item, budget)
 	}
-	n := h.itemSize(index) + toolDisplayBytes(item.Display)
+	n := h.itemSize(index) + transcript.DisplayBytes(item.Display)
 	if def, ok := h.deferredItems[item.ID]; ok {
 		return transcript.DeferredItem(item, n+def.ExtraBytes, budget)
 	}
-	if n+2 > budget {
+	if !transcript.FitsItem(n, budget) {
 		return transcript.DeferredItem(item, n, budget)
 	}
 	return item, n
@@ -175,7 +166,7 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 			default:
 				budget := w.budget
 				if opts.MaxBytes > 0 {
-					budget = pageBudget(opts.MaxBytes)
+					budget = transcript.PageBudget(opts.MaxBytes)
 				}
 				result = h.historyPage(opts.Before, budget, w)
 			}
@@ -482,9 +473,9 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		if !fits && !summary && !isDeferred {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
-				n += toolDisplayBytes(h.toolDisplay(item))
+				n += transcript.DisplayBytes(h.toolDisplay(item))
 			}
-			fits = n+2 <= budget
+			fits = transcript.FitsItem(n, budget)
 		}
 		if fits && !summary && !isDeferred && !w.compactTools[d.Index] && len(d.Text)+len(d.Thinking) <= budget {
 			if n := len(marshal(d)) + 1; used+n <= budget {

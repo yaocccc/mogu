@@ -12,11 +12,11 @@ func DeferredItem(item view.Item, fullBytes, budget int) (view.Item, int) {
 	if len(v.Role) > 64 {
 		v.Role = ""
 	}
-	if len(v.ID) > budget || jsonBytes(v)+2 > budget {
+	if len(v.ID) > budget || !FitsItem(jsonBytes(v), budget) {
 		v.ID = ""
 	}
 	v.Display = item.Display
-	if v.Display != nil && jsonBytes(v)+2 > budget {
+	if v.Display != nil && !FitsItem(jsonBytes(v), budget) {
 		v.Display = nil
 	}
 	if v.Display != nil {
@@ -30,7 +30,7 @@ func DeferredItem(item view.Item, fullBytes, budget int) (view.Item, int) {
 				continue
 			}
 			*f.dst = f.src
-			if jsonBytes(v)+2 > budget {
+			if !FitsItem(jsonBytes(v), budget) {
 				*f.dst = ""
 			}
 		}

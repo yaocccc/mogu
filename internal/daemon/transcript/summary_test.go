@@ -12,13 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func mustJSON(t *testing.T, v any) []byte {
-	t.Helper()
-	data, err := json.Marshal(v)
-	require.NoError(t, err)
-	return data
-}
-
 func TestCanSummarize(t *testing.T) {
 	for _, role := range []string{"tool", "toolResult"} {
 		require.That(t, CanSummarize(view.Item{Role: role}), role)
@@ -73,12 +66,11 @@ func TestToolSummaryBudgetSteps(t *testing.T) {
 }
 
 func TestLazyToolSummaryMinimumBudget(t *testing.T) {
-	const minHistoryBytes = 1 << 10
 	v := view.Item{Role: "tool", ID: "id", ToolName: "bash", Text: strings.Repeat("<", 2000), Arguments: mustJSON(t, map[string]string{"command": strings.Repeat("<", 2000)})}
 	for _, id := range []string{"id", strings.Repeat("<", 2000)} {
 		v.ID = id
-		s, n := ToolSummary(v, minHistoryBytes)
-		require.That(t, s.ToolSummary && s.DeferredBytes == 0 && n == len(mustJSON(t, s)) && n+2 <= minHistoryBytes && s.Text != "" &&
+		s, n := ToolSummary(v, MinPageBytes)
+		require.That(t, s.ToolSummary && s.DeferredBytes == 0 && n == len(mustJSON(t, s)) && n+2 <= MinPageBytes && s.Text != "" &&
 			s.ToolHint != "", "escaped content would force automatic loading")
 	}
 	hint := toolHint(mustJSON(t, map[string]string{"command": strings.Repeat("界", 10000)}))
