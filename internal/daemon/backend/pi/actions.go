@@ -44,6 +44,37 @@ func (b *binding) verifyAction(ctx context.Context) error {
 	return safeBindingError(err)
 }
 
+// PreviewCommands loads the selected instance's project extensions, without
+// reserving a native file, attaching a writer or granting session tools.
+func (d *Driver) PreviewCommands(ctx context.Context, cwd string) ([]driver.Command, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c, err := rpc.Start(rpc.Config{Bin: d.cfg.Bin, AgentDir: d.cfg.AgentDir, Args: d.cfg.Args, Cwd: cwd, NoSession: true})
+	if err != nil {
+		if c != nil {
+			c.Close()
+		}
+		return nil, driver.ErrUnavailable
+	}
+	raw, err := startupRPC(ctx, c, 0, func(ctx context.Context) (json.RawMessage, error) {
+		return rpcCommands().Write(ctx, c)
+	}, func(event rpc.Event) error {
+		// No session owns startup notices. Drain without retaining them,
+		// but never answer an interactive extension on the user's behalf.
+		var e struct{ Type string }
+		if event.Err != nil || json.Unmarshal(event.Data, &e) != nil ||
+			e.Type == "extension_ui_request" && rpcDecodeUI(event.Data, time.Now()).Dialog != nil {
+			return driver.ErrUnavailable
+		}
+		return nil
+	})
+	if closeErr := c.Close(); err != nil || closeErr != nil {
+		return nil, driver.ErrUnavailable
+	}
+	return decodeCommands(raw)
+}
+
 func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	if err := b.verifyAction(ctx); err != nil {
 		return nil, err
@@ -55,6 +86,10 @@ func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
+	return decodeCommands(raw)
+}
+
+func decodeCommands(raw json.RawMessage) ([]driver.Command, error) {
 	var catalog struct{ Commands []driver.Command }
 	if json.Unmarshal(raw, &catalog) != nil || catalog.Commands == nil {
 		return nil, driver.ErrUnavailable

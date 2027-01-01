@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch, type WatchStopHandle } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { commands } from '@/ext'
+import { connection } from '@/stores/connection'
 import type { Command } from '@/protocol/types'
-import { activeTab, discoverCommands, sessionAction } from '@/stores/sessions'
+import { activeTab, commandSource, discoverCommands, sessionAction } from '@/stores/sessions'
 import { messages, t } from '@/lib/i18n'
 import { Modal, Spinner } from '@/ui'
 import { KEY_HINTS } from './shortcuts'
 
 /**
  * Help: the keys this web client handles, its own slash commands (from the
- * command registry) and explicitly advertised live session commands.
+ * command registry) and commands for the selected backend or live owner.
  */
 const emit = defineEmits<{ close: [] }>()
 
@@ -25,28 +26,30 @@ const client = computed(() =>
 
 const sessionCommands = ref<Command[]>([])
 const sessionCommandState = ref<'none' | 'loading' | 'ready' | 'failed'>('none')
-let stopWatch: WatchStopHandle | undefined
-onBeforeUnmount(() => { stopWatch?.(); stopWatch = undefined })
-onMounted(async () => {
-  const tab = activeTab.value
-  const grant = sessionAction(tab, 'commands')
-  if (!tab || !grant) return
-  const current = () => activeTab.value === tab && sessionAction(tab, 'commands')?.key === grant.key
+const opened = activeTab.value
+const generation = connection.generation
+const liveKey = sessionAction(opened, 'commands')?.key
+watch(() => {
+  if (generation !== connection.generation || opened !== activeTab.value) return
+  const source = commandSource(opened)
+  if (source && ('preview' in source || source.key === liveKey)) return source.key
+}, async (key, _previous, cleanup) => {
+  sessionCommandState.value = 'none'
+  sessionCommands.value = []
+  if (!opened || !key) return
+  let current = true
+  cleanup(() => { current = false })
   sessionCommandState.value = 'loading'
-  stopWatch = watch(current, () => {
-    sessionCommandState.value = 'none'
-    sessionCommands.value = []
-  }, { flush: 'sync', once: true })
   try {
-    const list = await discoverCommands(tab)
-    if (!list || !current() || sessionCommandState.value !== 'loading') return
+    const list = await discoverCommands(opened)
+    if (!list || !current) return
     const own = new Set(commands().map((c) => c.name))
     sessionCommands.value = list.filter((c) => c && typeof c.name === 'string' && !own.has(c.name))
     sessionCommandState.value = 'ready'
   } catch {
-    if (current() && sessionCommandState.value === 'loading') sessionCommandState.value = 'failed'
+    if (current) sessionCommandState.value = 'failed'
   }
-})
+}, { immediate: true })
 const source = messages({
   extension: ['extension', '扩展'],
   prompt: ['prompt', '提示词'],
@@ -81,7 +84,7 @@ const source = messages({
       </section>
 
       <section v-if="sessionCommandState !== 'none'">
-        <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t("This session's commands", '本会话的命令') }}</h3>
+        <h3 class="mb-2 text-xs font-semibold tracking-wider text-dim uppercase">{{ t("Backend commands", '后端命令') }}</h3>
         <p v-if="sessionCommandState === 'loading'" class="flex items-center gap-2 text-muted"><Spinner /> {{ t('Loading…', '正在加载…') }}</p>
         <p v-else-if="sessionCommandState === 'failed'" class="text-muted">{{ t('Session commands are unavailable', '无法获取会话命令') }}</p>
         <p v-else-if="!sessionCommands.length" class="text-muted">{{ t('None', '无') }}</p>

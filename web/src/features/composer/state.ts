@@ -2,7 +2,7 @@ import { reactive, watch, watchSyncEffect } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
-import { discoverCommands, isDraft, sessionAction, sessions, type Tab } from '@/stores/sessions'
+import { commandSource, discoverCommands, isDraft, sessions, type Tab } from '@/stores/sessions'
 import { attachmentKey, draftImagesReset, editorImages, forgetSessionImages, memoryImages, updateImages, type Attachment } from '@/stores/attachments'
 import { nativeSpeeds, nextRoute, rememberSpeed } from '@/stores/routes'
 import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
@@ -15,7 +15,7 @@ export const composer = reactive({
   /** Tab whose model panel is open, or "". */
   panelTab: '',
   attachments: editorImages,
-  /** Only the current live owner's explicit discovery result. */
+  /** Only explicitly requested catalogs, keyed by owner or project preview. */
   commands: {} as Record<string, Command[]>,
   previews,
 })
@@ -55,17 +55,17 @@ export function closePanel(): void {
 }
 
 export function ownerCommands(tab: Tab | null): Command[] {
-  const key = sessionAction(tab, 'commands')?.key
+  const key = commandSource(tab)?.key
   return key ? composer.commands[key] ?? [] : []
 }
 
 export async function loadCommands(tab: Tab | null): Promise<void> {
-  const grant = sessionAction(tab, 'commands')
+  const grant = commandSource(tab)
   if (!tab || !grant || composer.commands[grant.key] || loading.has(grant.key)) return
   loading.add(grant.key)
   try {
     const list = await discoverCommands(tab)
-    if (list && sessionAction(tab, 'commands')?.key === grant.key) composer.commands[grant.key] = list
+    if (list && commandSource(tab)?.key === grant.key) composer.commands[grant.key] = list
   } catch {
     // Discovery is optional; do not probe other methods or replay on reconnect.
   } finally {
@@ -84,7 +84,7 @@ export const installComposerState = once(() => {
     const stale = new Set(Object.keys(composer.commands))
     if (!stale.size) return
     for (const tab of sessions.tabs) {
-      const grant = sessionAction(tab, 'commands')
+      const grant = commandSource(tab)
       if (grant) stale.delete(grant.key)
       if (!stale.size) return
     }

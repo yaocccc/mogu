@@ -249,12 +249,20 @@ func TestLateChildLauncher(t *testing.T) {
 }
 
 func TestLateDetachedChildPreventsFalseClose(t *testing.T) {
+	t.Run("writer", func(t *testing.T) { lateDetachedChild(t, false) })
+	t.Run("preview", func(t *testing.T) { lateDetachedChild(t, true) })
+}
+
+func lateDetachedChild(t *testing.T, preview bool) {
 	agent, file := sessionFixture(t)
 	other := sessionClient(t, agent, file+".other", "plain")
 	late := filepath.Join(agent, "late")
 	t.Setenv("MOGU_TEST_LATE_CHILD", late)
 	exe, _ := os.Executable()
-	c, err := Start(Config{Bin: exe, AgentDir: agent, SessionFile: file, Args: []string{"-test.run=^TestLateChildLauncher$", "--"}})
+	if preview {
+		file = ""
+	}
+	c, err := Start(Config{Bin: exe, AgentDir: agent, SessionFile: file, NoSession: preview, Args: []string{"-test.run=^TestLateChildLauncher$", "--"}})
 	require.NoError(t, err)
 	defer c.Close()
 	select {

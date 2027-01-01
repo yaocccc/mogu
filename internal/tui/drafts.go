@@ -44,16 +44,24 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 		}
 	}
 	m.previews[r.cwd] = &v
+	var cmd tea.Cmd
+	for _, tab := range m.tabs {
+		if tab.cwd == r.cwd && (tab == m.cur || tab.owner.preview.BackendID != "") {
+			if refresh := m.syncCommandPreview(tab); refresh != nil {
+				cmd = refresh // only the focused tab initiates a request
+			}
+		}
+	}
 	if t == nil || r.action == "" || t != m.cur {
-		return nil
+		return cmd
 	}
 	if r.action == actHandoff && t.handoffVersion == r.version {
-		return m.showHandoffPicker(t, v.Routes)
+		return tea.Batch(cmd, m.showHandoffPicker(t, v.Routes))
 	}
 	if t.footer.pinned {
 		m.focusFooterRoute(t, cursorRoute)
 	}
-	return nil
+	return cmd
 }
 
 // Prefer the selected route, falling back to the actual session metadata.
@@ -72,6 +80,11 @@ func (m *Model) create(t *tab, input *echo) tea.Cmd {
 	}
 	if !t.explicit {
 		t.order = m.newOrder()
+	}
+	// Keep a completed preview for an explicit retry if creation fails.
+	// Pending replies cannot be applied while the tab is being bound.
+	if t.commandsLoading {
+		t.retireCommands()
 	}
 	t.creating, t.explicit = true, true
 	input.firstSendAt = time.Now().Add(m.skew).UnixMilli()
@@ -93,6 +106,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		// The tab was closed meanwhile: nobody will use the session.
 		return m.stopSession(info.Session, false)
 	}
+	t.retireCommands()
 	t.session, t.logicalID, t.draftThinking = info.Session, info.LogicalID, ""
 	if info.Source == "" {
 		t.unpublishedID = info.LogicalID

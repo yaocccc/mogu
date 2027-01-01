@@ -4,11 +4,55 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+func commandsResult(commands []driver.Command) proto.CommandsResult {
+	out := proto.CommandsResult{Commands: make([]proto.Command, len(commands))}
+	for n, cmd := range commands {
+		out.Commands[n] = proto.Command{Name: cmd.Name, Source: cmd.Source, Description: cmd.Description}
+	}
+	return out
+}
+
+func (s *Server) previewCommands(p *peer, f proto.Frame) {
+	v, ok := requestParams[proto.CommandsPreviewParams](p, f)
+	if !ok {
+		return
+	}
+	cwd := filepath.Clean(v.Cwd)
+	if v.BackendID == "" || !validExecutionCWD(cwd) {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "backend and absolute project directory required"))
+		return
+	}
+	i, err := s.backends.Writer(v.BackendID)
+	d, ok := i.Driver.(driver.CommandPreviewer)
+	if err != nil || !ok || !i.Capabilities.Commands {
+		p.reply(f.ID, nil, logicalUnavailable("commands_unavailable"))
+		return
+	}
+	select {
+	case s.commandSlots <- struct{}{}:
+	default:
+		p.reply(f.ID, nil, problem(proto.CodeBusy, "command preview busy"))
+		return
+	}
+	s.wg.Go(func() {
+		defer func() { <-s.commandSlots }()
+		ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
+		defer cancel()
+		commands, err := d.PreviewCommands(ctx, cwd)
+		if err != nil {
+			p.reply(f.ID, nil, logicalUnavailable("commands_unavailable"))
+			return
+		}
+		p.reply(f.ID, commandsResult(commands), nil)
+	})
+}
 
 func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.NativeRef, error) {
 	r := &h.routes
@@ -70,7 +114,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 	if r.control.phase != controlIdle {
 		return driver.ErrBusy
 	}
-	m, err := h.nativeOwner(p, true)
+	m, err := h.nativeOwner(p, !h.liveCommandOwner())
 	if err != nil {
 		return err
 	}
@@ -108,11 +152,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 					p.reply(request, nil, routeError(err))
 					return
 				}
-				out := proto.CommandsResult{Commands: make([]proto.Command, len(commands))}
-				for n, cmd := range commands {
-					out.Commands[n] = proto.Command{Name: cmd.Name, Source: cmd.Source, Description: cmd.Description}
-				}
-				p.reply(request, out, nil)
+				p.reply(request, commandsResult(commands), nil)
 			}) {
 				p.reply(request, nil, logicalUnavailable("session_closed"))
 			}

@@ -86,7 +86,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		return receiveJSON(res, func(v proto.ModelsResult) tea.Cmd {
 			return m.footerModelsReady(r, t, v)
 		})
-	case proto.MethodSessionCommands:
+	case proto.MethodSessionCommands, proto.MethodCommandsPreview:
 		return receiveJSON(res, func(v proto.CommandsResult) tea.Cmd {
 			if t != nil {
 				t.commands, t.commandsLoaded = v.Commands, true
@@ -360,7 +360,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.projectsFailed(r, e)
 	case r.method == proto.MethodFSDirs && r.action == actProjectPath:
 		// Path completion is best effort.
-	case r.method == proto.MethodSessionCommands, r.method == proto.MethodFSFiles:
+	case r.method == proto.MethodSessionCommands, r.method == proto.MethodCommandsPreview, r.method == proto.MethodFSFiles:
 		if t != nil && r.method == proto.MethodFSFiles && t.comp.version == r.version {
 			t.comp.waiting = false
 		}

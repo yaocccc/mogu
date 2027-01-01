@@ -148,7 +148,8 @@ const (
 
 	// MethodModelsPreview needs no Pi instance. It serves drafts and cold
 	// sessions; entries are hints until a running session confirms them.
-	MethodModelsPreview = "models.preview"
+	MethodModelsPreview   = "models.preview"
+	MethodCommandsPreview = "commands.preview" // CommandsPreviewParams -> CommandsResult
 
 	// MethodUsagePlans returns the latest cached daemon-wide subscription
 	// quotas (empty at first) and idempotently subscribes this connection to
@@ -814,6 +815,12 @@ type ProjectPinParams struct {
 type ModelsPreviewParams struct {
 	Cwd  string `json:"cwd,omitempty"`
 	File string `json:"file,omitempty"`
+}
+
+// CommandsPreviewParams scopes a sessionless command catalog to one instance and project.
+type CommandsPreviewParams struct {
+	BackendID string `json:"backendId"`
+	Cwd       string `json:"cwd"`
 }
 
 type ModelPreview struct {

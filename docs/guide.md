@@ -19,7 +19,7 @@
 | 整理历史 | [`/archive` 归档，`/delete` 永久删除](#归档和删除) |
 | 改设置 | [`/setting [分组]`](#客户端设置) · [`/reload` 重载插件和部分配置](configuration.md#服务端配置mogudjson) |
 
-行首输入 `/` 补全。重名时按内置、[插件](plugins.md)、后端的顺序匹配。用 `/<id>.<cmd>` 或 `/plugin:<id>.<cmd>` 指定插件。未知命令可能作为普通消息发出。
+行首输入 `/` 补全。新草稿选定支持命令预览的后端（如 Pi）后，不必先发消息就能看到该项目的后端命令。预览会加载项目扩展，但不会创建会话。重名时按内置、[插件](plugins.md)、后端的顺序匹配。用 `/<id>.<cmd>` 或 `/plugin:<id>.<cmd>` 指定插件。未知命令可能作为普通消息发出。
 
 ### 启动与连接
 
@@ -187,7 +187,7 @@ New here? [Start the service](../README.en.md#build-and-run) first. These exampl
 | Organize history | [`/archive` to hide, `/delete` to permanently delete](#archiving-and-deletion) |
 | Change settings | [`/setting [group]`](#client-settings) · [`/reload` for plugins and selected settings](configuration.md#mogudjson) |
 
-Type `/` at the start of a line for completions. Built-ins take precedence over [plugins](plugins.md#english), then backend commands. Use `/<id>.<cmd>` or `/plugin:<id>.<cmd>` for a specific plugin. Unknown commands may be sent as ordinary messages.
+Type `/` at the start of a line for completions. Select a backend that supports command previews (such as Pi) to see project commands in a new draft before sending the first message. Previewing loads project extensions without creating a session. Built-ins take precedence over [plugins](plugins.md#english), then backend commands. Use `/<id>.<cmd>` or `/plugin:<id>.<cmd>` for a specific plugin. Unknown commands may be sent as ordinary messages.
 
 <a id="first-run-recap"></a>
 

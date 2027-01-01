@@ -58,6 +58,11 @@ func (m *Model) setPluginCommands(names []string) {
 }
 
 func (m *Model) refreshSlash(t *tab) {
+	if t == m.cur {
+		if p := m.findPopup("help"); p != nil {
+			p.message = m.helpText()
+		}
+	}
 	if t.comp.kind == '/' {
 		t.comp.items = m.slashItems(t, t.comp.query)
 		t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))

@@ -24,6 +24,14 @@ func (h *handle) ownerCapabilities() driver.Capabilities {
 	return c
 }
 
+// An accepted route on this live writer is sufficient for read-only
+// discovery, even during a turn. A cold open still needs the durable proof;
+// settings drift or hiding the session revokes this shortcut as well.
+func (h *handle) liveCommandOwner() bool {
+	r := &h.routes
+	return !h.hidden && h.phase == proto.PhaseLive && r.writer != nil && r.acceptedEpoch != 0 && r.acceptedEpoch == r.epoch
+}
+
 // Eligibility is computed from actor state and cached evidence only. It
 // never starts a writer or probes the filesystem on a stream update.
 func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
@@ -42,7 +50,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
 		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && len(r.requests) == 0 && r.control.phase == controlIdle,
-		Commands:            caps.Commands && settings && r.control.phase == controlIdle,
+		Commands:            caps.Commands && (settings || h.liveCommandOwner()) && r.control.phase == controlIdle,
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
 		Handoff:             !draft && !h.hidden && !h.routeAdmissionBusy() && r.settle == nil && h.canHandoffSource(),

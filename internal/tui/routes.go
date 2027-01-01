@@ -348,10 +348,10 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 		m.rememberThinking(m.thinkingKey(r), level)
 	} else if key := m.daemonKey(); key != "" {
 		if err := config.LastRoute.Save(&m.lastRoute, key, id); err != nil {
-			return m.warn(m.tr("Could not save model preference", "模型偏好保存失败"))
+			return tea.Batch(m.syncCommandPreview(t), m.warn(m.tr("Could not save model preference", "模型偏好保存失败")))
 		}
 	}
-	return nil
+	return m.syncCommandPreview(t)
 }
 
 func nextThinking(levels []string, current string) string {

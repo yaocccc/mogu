@@ -12,17 +12,18 @@ const (
 
 type ModelRoute struct {
 	// Speeds lists permitted overrides for a single next turn.
-	Speeds      []string `json:"speeds,omitempty"`
-	RouteID     string   `json:"routeId"`
-	BackendID   string   `json:"backendId"`
-	BackendName string   `json:"backendName"`
-	Provider    string   `json:"provider"`
-	Model       string   `json:"model"`
-	Name        string   `json:"name"`
-	Reason      string   `json:"reason,omitempty"`
-	Thinking    []string `json:"thinking,omitempty"`
-	Images      bool     `json:"images"`
-	Available   bool     `json:"available"`
+	Speeds         []string `json:"speeds,omitempty"`
+	RouteID        string   `json:"routeId"`
+	BackendID      string   `json:"backendId"`
+	BackendName    string   `json:"backendName"`
+	Provider       string   `json:"provider"`
+	Model          string   `json:"model"`
+	Name           string   `json:"name"`
+	Reason         string   `json:"reason,omitempty"`
+	Thinking       []string `json:"thinking,omitempty"`
+	Images         bool     `json:"images"`
+	Available      bool     `json:"available"`
+	CommandPreview bool     `json:"commandPreview,omitempty"`
 }
 
 // SubmitParams fixes the execution parameters of one input at admission.

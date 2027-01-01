@@ -181,7 +181,7 @@ func (m *Model) footerModelsReady(r request, t *tab, v proto.ModelsResult) tea.C
 	if f.pinned {
 		m.focusFooterModel(t)
 	}
-	return nil
+	return m.syncCommandPreview(t)
 }
 
 // Clear a panel request's in-flight flag after a failure or rebind. A nil

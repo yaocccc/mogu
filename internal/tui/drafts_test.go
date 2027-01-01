@@ -165,7 +165,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
 	mustContain(t, m, "m1 medium")
-	// Slash completion offers built-ins only while Pi is not running.
+	// A route without preview support cannot reuse an old command list.
 	tb.commands = []proto.Command{{Name: "ext-only"}}
 	typeText(t, m, "/ext")
 	require.That(t, !strings.Contains(screen(m), "/ext-only"), "cold tab completes Pi commands")

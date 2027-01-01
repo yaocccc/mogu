@@ -93,6 +93,7 @@ func (h *handle) openRouteWriterLost(m catalog.NativeRef, then func(error), lost
 
 func (h *handle) invalidateRouteSettings(err error) {
 	h.routes.active, h.routes.activeThinking = "", ""
+	h.routes.acceptedEpoch = 0
 	h.invalidateDelivery()
 	if err != nil {
 		// Keep ownership and pending receipts, but don't authorize another

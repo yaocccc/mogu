@@ -17,6 +17,28 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestPreviewCommandsStartup(t *testing.T) {
+	for _, mode := range []string{"burst", "interactive", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			f := setup(t)
+			t.Setenv("MOGU_TEST_PI_PREVIEW", mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			got, err := f.d.PreviewCommands(ctx, f.cwd)
+			if mode == "burst" {
+				require.NoError(t, err)
+				require.That(t, len(got) == 1 && got[0].Name == "fixture-command", got)
+			} else {
+				require.That(t, errors.Is(err, driver.ErrUnavailable) && len(got) == 0, err, got)
+				require.That(t, (ctx.Err() != nil) == (mode == "timeout"), ctx.Err())
+			}
+			data, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
+			require.NoError(t, err)
+			require.That(t, strings.Contains(string(data), `"kind": "exit"`) && !strings.Contains(string(data), "extension_ui_response"), string(data))
+		})
+	}
+}
+
 func ownerActions(t *testing.T, b driver.Binding) (driver.CommandSource, driver.Compactor) {
 	t.Helper()
 	s, lists := b.(driver.CommandSource)

@@ -401,7 +401,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.queryFiles(v)
 	case localFailure:
 		if v.gen == m.generation {
-			if m.requestTab(v.req).staleAction(v.req) {
+			if m.staleAction(m.requestTab(v.req), v.req) {
 				return nil
 			}
 			// detachInput handles a lost submit by operation ID.

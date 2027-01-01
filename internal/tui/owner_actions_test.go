@@ -38,6 +38,157 @@ func onlyOwnerAction(t *testing.T, d *fakeDaemon, x *tab, method string) proto.F
 	return f
 }
 
+func TestDraftCommandPreview(t *testing.T) {
+	m, d := modelFixture(t)
+	x := m.cur
+	rows := []proto.ModelRoute{
+		{RouteID: "A", BackendID: "one", Available: true, CommandPreview: true},
+		{RouteID: "B", BackendID: "two", Available: true, CommandPreview: true},
+		{RouteID: "C", BackendID: "none", Available: true},
+	}
+	d.on(proto.MethodCommandsPreview, func(f proto.Frame) (any, *proto.Error) {
+		v, err := decode[proto.CommandsPreviewParams](f.Params)
+		require.That(t, err == nil && v.Cwd == "/project", v)
+		return proto.CommandsResult{Commands: []proto.Command{{Name: "ext-" + v.BackendID}}}, nil
+	})
+	typeText(t, m, "/ext")
+	noQueuedRequest(t, d)
+	drain(t, m, m.previewReady(request{cwd: x.cwd}, proto.ModelsPreviewResult{Routes: rows}))
+	require.That(t, strings.Contains(screen(m), "/ext-one"), x.comp.items)
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	drain(t, m, m.chooseRoute(x, "B", ""))
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	mustContain(t, m, "/ext-two")
+	mustNotContain(t, m, "/ext-one")
+	_, handled := m.slash("/ext-two args")
+	require.That(t, !handled, "current draft command must follow first input")
+	drain(t, m, m.chooseRoute(x, "C", ""))
+	mustNotContain(t, m, "/ext-two")
+	_, handled = m.slash("/ext-two args")
+	require.That(t, handled, "old command became an ordinary prompt")
+	noQueuedRequest(t, d)
+}
+
+func TestCommandPreviewRetry(t *testing.T) {
+	m, d := modelFixture(t)
+	seedDraft(m)
+	m.previews[m.cur.cwd].Routes[0].CommandPreview = true
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "ext-one"}}}, nil))
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBusy}))
+	typeText(t, m, "/ext")
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	typeText(t, m, "-one arg")
+	for range 2 {
+		press(t, m, key(tea.KeyEnter))
+		require.That(t, m.cur.editor.Value() == "/ext-one arg", m.cur.editor.Value())
+		expect(t, d, proto.MethodSessionNew, nil)
+		noQueuedRequest(t, d)
+	}
+}
+
+func TestCommandRetryAfterFirstSubmitRefusal(t *testing.T) {
+	m, d := modelFixture(t)
+	seedDraft(m)
+	m.previews[m.cur.cwd].Routes[0].CommandPreview = true
+	commands := proto.CommandsResult{Commands: []proto.Command{{Name: "ext-one"}}}
+	d.on(proto.MethodCommandsPreview, fixedReply(commands, nil))
+	d.on(proto.MethodSessionCommands, fixedReply(commands, nil))
+	s := snapshot("n")
+	s.Meta.LogicalID, s.Meta.Busy, s.Meta.Status, s.Meta.Actions.Commands = "n", false, proto.StatusIdle, true
+	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest, Reason: "unsupported_thinking", NotDelivered: true}))
+	typeText(t, m, "/ext")
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	typeText(t, m, "-one arg")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionNew, nil)
+	first := firstSubscribedSubmit(t, d)
+	require.That(t, first.Text == "/ext-one arg" && m.cur.editor.Value() == first.Text && m.cur.hasNativeCommand("ext-one"), first, m.cur.editor.Value())
+	onlyReads := func() {
+		t.Helper()
+		for _, f := range queued(d) {
+			require.That(t, f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionCommands, f.Method)
+		}
+	}
+	onlyReads()
+	press(t, m, key(tea.KeyEnter))
+	retry, err := decode[proto.SubmitParams](nextOf(t, d, proto.MethodSessionSubmit).Params)
+	require.That(t, err == nil && retry.Session == first.Session && retry.Text == first.Text && retry.OperationID != "" && retry.OperationID != first.OperationID, retry)
+	onlyReads()
+}
+
+func TestBackgroundColdPreviewRevocation(t *testing.T) {
+	m, d, x := boundFixture(t)
+	s := &x.snapshot.Meta
+	s.Phase, s.Cwd, s.Actions.Commands = proto.PhaseCold, x.cwd, true
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{RouteID: "A", BackendID: s.Source, Available: true, CommandPreview: true},
+	}}
+	m.syncOwner(x)
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "old"}}}, nil))
+	x.setDraft("/")
+	cmd := m.updateCompletion(x)
+	require.That(t, cmd != nil && cmd() == nil)
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	m.cur = m.addTab(x.cwd)
+	for _, grant := range []bool{false, true} {
+		x.snapshot.Meta.Actions.Commands = grant
+		require.That(t, m.syncOwner(x) == nil, "started preview in background")
+		require.That(t, !x.commandsLoading, "background revoke kept old preview pending")
+	}
+	drain(t, m, nextToolReply(t, m))
+	require.That(t, len(x.commands) == 0 && !x.commandsLoaded)
+	noQueuedRequest(t, d)
+	m.cur = x
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "new"}}}, nil))
+	drain(t, m, m.updateCompletion(x))
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	require.That(t, x.hasNativeCommand("new") && !x.hasNativeCommand("old"))
+}
+
+func TestCommandPreviewScope(t *testing.T) {
+	m, d := modelFixture(t)
+	x := m.cur
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{RouteID: "A", BackendID: "one", Available: true, CommandPreview: true},
+		{RouteID: "B", BackendID: "two", Available: true, CommandPreview: true},
+	}}
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "old"}}}, nil))
+	x.setDraft("/")
+	cmd := m.updateCompletion(x)
+	require.That(t, cmd != nil && cmd() == nil)
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "new"}}}, nil))
+	cmd = m.chooseRoute(x, "B", "")
+	require.That(t, cmd != nil && cmd() == nil)
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	drain(t, m, nextToolReply(t, m))
+	require.That(t, x.commandsLoading && len(x.commands) == 0)
+	drain(t, m, nextToolReply(t, m))
+	require.That(t, !x.commandsLoading && len(x.commands) == 1 && x.commands[0].Name == "new")
+	x.setDraftTarget("/other", "/other")
+	require.That(t, len(x.commands) == 0)
+	noQueuedRequest(t, d)
+}
+
+func TestColdPreviewDoesNotWake(t *testing.T) {
+	m, d, x := boundFixture(t)
+	s := &x.snapshot.Meta
+	s.Phase, s.Cwd = proto.PhaseCold, x.cwd
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{RouteID: "A", BackendID: s.Source, Available: true, CommandPreview: true},
+	}}
+	d.on(proto.MethodCommandsPreview, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "ext-cold"}}}, nil))
+	typeText(t, m, "/ext")
+	noQueuedRequest(t, d)
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Commands = true })
+	expect(t, d, proto.MethodCommandsPreview, nil)
+	mustContain(t, m, "/ext-cold")
+	cmd, handled := m.slash("/ext-cold args")
+	require.That(t, handled && cmd != nil && cmd() == nil)
+	onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
+}
+
 func TestOwnerCommandsTransition(t *testing.T) {
 	m, d, x := ownerFixture(t)
 	has := func(label string) bool {

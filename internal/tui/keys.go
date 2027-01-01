@@ -92,6 +92,14 @@ func (m *Model) helpText() string {
 			add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
 		}
 	}
+	for _, item := range m.slashItems(m.cur, "") {
+		name := strings.TrimPrefix(item.label, "/")
+		_, builtin := m.findBuiltin(name)
+		_, plugin := m.pluginNames[name]
+		if !builtin && !plugin {
+			add(line(item.label), line(item.detail))
+		}
+	}
 	var b strings.Builder
 	for i, row := range entries {
 		if row.label == "" {

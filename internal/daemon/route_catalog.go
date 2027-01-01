@@ -217,6 +217,7 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 		return nil, fmt.Errorf("backend %s: empty namespace", i.ID)
 	}
 	seen := map[string]bool{}
+	_, preview := i.Driver.(driver.CommandPreviewer)
 	rows := make([]proto.ModelRoute, 0, len(models))
 	for _, m := range models {
 		if m.ID == "" {
@@ -238,7 +239,7 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 				speeds = append(speeds, level)
 			}
 		}
-		rows = append(rows, proto.ModelRoute{Speeds: speeds, RouteID: id, BackendID: i.ID, BackendName: cmp.Or(i.Label, i.ID), Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, Reason: i.HealthReason})
+		rows = append(rows, proto.ModelRoute{Speeds: speeds, RouteID: id, BackendID: i.ID, BackendName: cmp.Or(i.Label, i.ID), Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, CommandPreview: preview && i.Capabilities.Commands && i.Health == driver.Ready, Reason: i.HealthReason})
 	}
 	return rows, nil
 }

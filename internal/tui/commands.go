@@ -129,6 +129,12 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	if !ok {
 		switch {
 		case m.cur.hasNativeCommand(token):
+			if m.cur.draftOnly() && m.cur.owner.preview == m.commandPreview(m.cur) {
+				return nil, false // the first input uses the selected draft route
+			}
+			if !m.cur.actions().Commands {
+				return m.wakeCommand(m.cur, token), true
+			}
 			// A catalog belongs to the owner, not a staged handoff route.
 			s := m.cur.meta()
 			r, known := routeByID(m.routeRows(m.cur), m.cur.nextID())

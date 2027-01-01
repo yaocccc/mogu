@@ -11,6 +11,7 @@ import type {
   BackendSetToolHookParams,
   BackendTools,
   ClientFeatures,
+  CommandsPreviewParams,
   CommandsResult,
   CompactParams,
   DaemonInfo,
@@ -122,6 +123,7 @@ interface Calls {
   [Methods.WorktreesList]: [WorktreesListParams, WorktreesListResult]
   [Methods.WorktreesCreate]: [WorktreeCreateParams, Worktree]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
+  [Methods.CommandsPreview]: [CommandsPreviewParams, CommandsResult]
   [Methods.DelegatesList]: [undefined, DelegateList]
   [Methods.DelegatesUpdate]: [DelegatesUpdateParams, DelegateList]
   [Methods.BackendTools]: [undefined, BackendTools]

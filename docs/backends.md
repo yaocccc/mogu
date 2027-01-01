@@ -83,6 +83,7 @@
 | `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | 按用户轮次游标分叉（驱动与/或活跃绑定）；活跃绑定未实现时绝不回退冷 `Fork`。 |
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | 原生上下文压缩，在写入边界关闭 `written`。 |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | 列出当前活跃会话的斜杠命令（含目录扩展）。 |
+| `driver.CommandPreviewer` | `PreviewCommands` | [actions.go](../internal/daemon/driver/actions.go) | 可选。按实例和工作目录列出命令，不创建或唤醒会话。 |
 
 #### 交接、额度与信任
 
@@ -245,6 +246,7 @@ Set `driver.LiveFrame.WindowStart` to the first possible message ordinal in a ro
 | `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | Forks from a user turn cursor on the driver and/or live binding; a live binding without `Forker` never falls back to cold `Fork`. |
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | Native context compaction closing `written` at the write boundary. |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | Lists live session slash commands, including directory extensions. |
+| `driver.CommandPreviewer` | `PreviewCommands` | [actions.go](../internal/daemon/driver/actions.go) | Optional. Lists commands by instance and working directory without creating or waking a session. |
 
 #### Handoff, quota, and trust
 

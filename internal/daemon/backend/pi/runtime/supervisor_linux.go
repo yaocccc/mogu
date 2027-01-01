@@ -24,10 +24,8 @@ const reaperName = "mogud-pi-reaper"
 
 var writerReadyTimeout = 5 * time.Second
 
-func startPiCommand(cmd *exec.Cmd, writer bool) (*writerGuard, error) {
-	if !writer {
-		return nil, cmd.Start()
-	}
+// Sessionless extension discovery can spawn detached children too.
+func startPiCommand(cmd *exec.Cmd) (*writerGuard, error) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
