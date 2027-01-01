@@ -33,3 +33,26 @@ func BenchmarkSidebarChoices(b *testing.B) {
 		})
 	}
 }
+
+// A small live-only sidebar makes extra row copies visible even when
+// preallocating a history page improves the mixed benchmark above.
+func BenchmarkSidebarLiveRows(b *testing.B) {
+	for _, n := range []int{5, 40} {
+		for _, mode := range []string{"live", "sent", "mixed"} {
+			b.Run(mode+itoa(n), func(b *testing.B) {
+				m := &Model{}
+				for j := range n {
+					r := proto.SessionInfo{LogicalID: itoa(j), Status: proto.StatusWorking, WorkingStartedAt: int64(j + 1)}
+					if mode == "sent" || mode == "mixed" && j%2 == 0 {
+						r.LastUserAt = int64(j + 1)
+					}
+					m.running = append(m.running, r)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					m.sideChoices()
+				}
+			})
+		}
+	}
+}

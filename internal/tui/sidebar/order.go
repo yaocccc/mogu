@@ -17,13 +17,28 @@ type Order struct {
 	Live       int // discovery order, independent of history publication
 }
 
+// Sort by index: callers can carry large rows with action targets.
+type rowOrder[T any] struct {
+	rows      []T
+	order     func(*T) Order
+	discovery bool
+}
+
+func (s rowOrder[T]) Len() int      { return len(s.rows) }
+func (s rowOrder[T]) Swap(i, j int) { s.rows[i], s.rows[j] = s.rows[j], s.rows[i] }
+func (s rowOrder[T]) Less(i, j int) bool {
+	a, b := s.order(&s.rows[i]), s.order(&s.rows[j])
+	if s.discovery {
+		return a.Live < b.Live
+	}
+	return before(a, b)
+}
+
 // Sort places dated rows newest first. Keep thread or discovery order
 // for undated rows, even when their IDs or last reply times differ.
 func Sort[T any](rows []T, order func(*T) Order) {
 	if len(rows) > 1 {
-		sort.SliceStable(rows, func(i, j int) bool {
-			return before(order(&rows[i]), order(&rows[j]))
-		})
+		sort.Stable(rowOrder[T]{rows: rows, order: order})
 	}
 }
 
@@ -36,6 +51,14 @@ func before(a, b Order) bool {
 	return x > y || x == y && a.ID < b.ID
 }
 
+func (o Order) sent() bool { return o.LastUserAt != 0 || o.PendingAt != 0 }
+
+func sortLive[T any](rows []T, order func(*T) Order) {
+	if len(rows) > 1 {
+		sort.Stable(rowOrder[T]{rows: rows, order: order, discovery: true})
+	}
+}
+
 // SortWorking inserts sends into the live feed without letting later timer
 // updates reorder unconfirmed work. This isn't a single comparison sort:
 // timers may run opposite to discovery order. Move whole rows so their
@@ -44,21 +67,34 @@ func SortWorking[T any](rows []T, order func(*T) Order) {
 	if len(rows) < 2 {
 		return
 	}
-	var sent, live []T
+	// Most feeds need just one order. Only a mix needs scratch rows.
+	nSent := 0
 	for i := range rows {
-		key := order(&rows[i])
-		if key.LastUserAt != 0 || key.PendingAt != 0 {
+		if order(&rows[i]).sent() {
+			nSent++
+		}
+	}
+	switch nSent {
+	case 0:
+		sortLive(rows, order)
+		return
+	case len(rows):
+		Sort(rows, order)
+		return
+	}
+
+	// The two partitions share one allocation but never overlap.
+	buf := make([]T, len(rows))
+	sent, live := buf[:0:nSent], buf[nSent:nSent]
+	for i := range rows {
+		if order(&rows[i]).sent() {
 			sent = append(sent, rows[i])
 		} else {
 			live = append(live, rows[i])
 		}
 	}
 	Sort(sent, order)
-	if len(live) > 1 {
-		sort.SliceStable(live, func(i, j int) bool {
-			return order(&live[i]).Live < order(&live[j]).Live
-		})
-	}
+	sortLive(live, order)
 	n := 0
 	for i := range live {
 		key := order(&live[i])

@@ -32,6 +32,16 @@ func TestSortWorking(t *testing.T) {
 	checkIDs(t, rows, "new", "first", "second", "local", "third", "old")
 }
 
+func TestSortWorkingSingleSource(t *testing.T) {
+	key := func(row *Order) Order { return *row }
+	rows := []Order{{ID: "later", StartedAt: 40, Live: 1}, {ID: "first", StartedAt: 10}}
+	SortWorking(rows, key)
+	checkIDs(t, rows, "first", "later")
+	rows = []Order{{ID: "old", LastUserAt: 10}, {ID: "new", PendingAt: 20}}
+	SortWorking(rows, key)
+	checkIDs(t, rows, "new", "old")
+}
+
 func TestSortWorkingTies(t *testing.T) {
 	// Equal IDs can come from different hosts. Preserve the original target
 	// of each row and let a live row win a tie with an inserted send.
