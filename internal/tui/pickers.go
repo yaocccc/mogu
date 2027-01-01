@@ -73,7 +73,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
 	q := proto.SessionsListParams{ProjectCwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: true}
 	q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
-	p.resumeBusy = true
+	p.resumeBusy, p.resumeDirty, p.resumeRetried = true, false, false
 	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
 }
 
@@ -235,20 +235,29 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	if p == nil || p.version != r.version {
 		return nil
 	}
-	if p.resumeDirty {
-		// A peer may have archived a row while this page was in flight.
-		// Revalidate the requested cursor before publishing it to either UI.
-		p.resumeDirty = false
-		return m.resumePage(p, r.cursor)
+	// Change hints cover every project. Recheck this cursor once, but
+	// don't make progress depend on the whole daemon going quiet.
+	if p.resumeDirty && !p.resumeRetried {
+		cmd := m.resumePage(p, r.cursor)
+		p.resumeRetried = true
+		return cmd
 	}
-	p.resumeBusy = false
+	dirty := p.resumeDirty
+	p.resumeBusy, p.resumeDirty = false, false
 	selected, _ := p.chosen()
 	now := time.Now()
 	if !p.hidden {
-		m.updateSideChoices(func() {
-			m.listedPage(v)
-			m.hydrateTitles(m.summaries, v.Sessions)
-		})
+		// Only a fresh page can supply titles or confirm a restore.
+		if !dirty {
+			m.updateSideChoices(func() {
+				m.listedPage(v)
+				m.hydrateTitles(m.summaries, v.Sessions)
+			})
+		}
+		// Don't wait for the title of an already archived row.
+		if hidden := m.resumeHiddenIDs(); len(hidden) > 0 {
+			v.Sessions = slices.DeleteFunc(v.Sessions, func(row proto.SessionSummary) bool { return hidden[row.LogicalID] })
+		}
 	}
 	for _, status := range v.Discovery {
 		p.rememberSource(status.Instance)
@@ -285,11 +294,20 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	}
 	previous := p.mergeResumePage(r.cursor, v, page)
 	p.resumeRestart = false
+	m.showResumeOptions(p, selected.value)
+	if previous >= 0 {
+		return m.resumePage(p, p.resumePages[previous].cursor)
+	}
+	return nil
+}
+
+func (m *Model) showResumeOptions(p *popup, selected string) {
 	if len(p.options) == 0 {
+		pending := slices.ContainsFunc(p.resumePages, func(page sessionPage) bool { return page.pending })
 		empty := m.tr("No past sessions", "没有历史会话")
 		if strings.TrimSpace(p.edit.Value()) != "" {
-			empty = render.Variant(v.TitlesPending, m.tr("Searching…", "搜索中…"), m.tr("No matches", "无匹配项"))
-		} else if v.TitlesPending {
+			empty = render.Variant(pending, m.tr("Searching…", "搜索中…"), m.tr("No matches", "无匹配项"))
+		} else if pending {
 			empty = m.tr("Loading…", "加载中…")
 		} else if p.hidden {
 			empty = m.tr("No archived sessions", "暂无已归档会话")
@@ -297,14 +315,10 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		p.options = []option{{label: empty, disabled: true}}
 	}
 	p.help = m.resumeHint(p)
-	if selected.value != "" {
-		p.selectValue(selected.value)
+	if selected != "" {
+		p.selectValue(selected)
 	}
 	p.moveTo(m, p.selected)
-	if previous >= 0 {
-		return m.resumePage(p, p.resumePages[previous].cursor)
-	}
-	return nil
 }
 
 // ---- help ----

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -151,6 +152,47 @@ func (m *Model) resumeScrolled(p *popup, delta int) tea.Cmd {
 	}
 	p.resumeRestart = false
 	return m.resumePage(p, p.nextPage)
+}
+
+// Live writers own their visibility; other sessions may carry an archive
+// overlay until a fresh list confirms a restore.
+func (m *Model) resumeHiddenIDs() map[string]bool {
+	ids := make(map[string]bool, len(m.hidden))
+	maps.Copy(ids, m.hidden)
+	for _, row := range m.running {
+		if row.Hidden && row.LogicalID != "" {
+			ids[row.LogicalID] = true
+		}
+	}
+	return ids
+}
+
+// A live snapshot or parent lookup can confirm an archive after the picker
+// has moved on. Compact the displayed pages without changing their cursors.
+func (m *Model) pruneResume() {
+	p := m.findPopup("resume")
+	if p == nil || p.hidden || len(p.options) == 0 {
+		return
+	}
+	hidden := m.resumeHiddenIDs()
+	archived := func(o option) bool {
+		row, ok := o.data.(proto.SessionSummary)
+		return ok && hidden[row.LogicalID]
+	}
+	if len(hidden) == 0 || !slices.ContainsFunc(p.options, archived) {
+		return
+	}
+	selected, _ := p.chosen()
+	options := p.options
+	p.options = options[:0]
+	start := 0
+	for i, page := range p.resumePages {
+		p.options = append(p.options, slices.DeleteFunc(options[start:page.start], archived)...)
+		p.resumePages[i].start = len(p.options)
+		start = page.start
+	}
+	p.options = append(p.options, slices.DeleteFunc(options[start:], archived)...)
+	m.showResumeOptions(p, selected.value)
 }
 
 // A change event can be a title update for a different client. Revalidate

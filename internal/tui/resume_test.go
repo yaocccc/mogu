@@ -469,6 +469,124 @@ func TestResumeIndexedSearch(t *testing.T) {
 	mustNotContain(t, m, "1/1", "stale")
 }
 
+func TestResumeProgressDuringChanges(t *testing.T) {
+	for _, stage := range []string{"first page", "live archive", "writer exits", "archive pending title", "continuation with archive"} {
+		t.Run(stage, func(t *testing.T) {
+			m, d := wideFixture(t)
+			m.setLanguage("en")
+			query := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
+			rows := []proto.SessionSummary{{LogicalID: "valid", Title: "Visible"}}
+			var cmd tea.Cmd
+			if stage == "continuation with archive" {
+				owner := proto.SessionSummary{LogicalID: "owner", Title: "Private"}
+				m.recent = []proto.SessionSummary{owner}
+				drain(t, m, m.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}}))
+				d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "more"), nil))
+				p := openProjectResume(t, m, d)
+				p.moveTo(m, 19)
+				cmd = m.resumeScrolled(p, 1)
+				query.Cursor = "more"
+				rows = append(rows, owner)
+			} else {
+				cmd = m.openResume(false)
+				switch stage {
+				case "live archive", "writer exits":
+					rows = append(rows, proto.SessionSummary{LogicalID: "live", Title: "Private"})
+				case "archive pending title":
+					rows = append(rows, proto.SessionSummary{LogicalID: "live"})
+				}
+			}
+			p := m.top()
+			// Both the original request and the recheck race a change hint.
+			// Hold each real response until its hint has reached the model.
+			var last delayedHistory
+			for attempt := range 2 {
+				d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{
+					Sessions: rows, Next: "next", Total: 40, TitlesPending: stage == "archive pending title",
+				}, nil))
+				require.That(t, cmd != nil && cmd() == nil, "missing page request", attempt)
+				reply := <-m.conn.Events()
+				wantPages(t, d, query)
+				if attempt == 1 && query.Cursor != "" {
+					d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+					drain(t, m, m.update(historyTick(t, m)))
+					wantRefresh(t, d, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+					require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting"}), sessionNames(m))
+				}
+				if attempt == 1 && len(rows) == 2 && rows[1].LogicalID == "live" {
+					drain(t, m, m.acceptLive([]proto.SessionInfo{{LogicalID: "live", Session: "writer", Hidden: true}}))
+					if stage == "writer exits" {
+						drain(t, m, m.acceptLive(nil))
+					}
+				}
+				last = historyTick(t, m)
+				cmd = m.receive(reply)
+			}
+			require.That(t, cmd == nil && !p.resumeBusy, "still requesting the same page after two replies")
+			require.That(t, p.nextPage == "next" && p.options[len(p.options)-1].label == "Visible", "valid result not published")
+			mustNotContain(t, m, "Private")
+			if query.Cursor != "" {
+				require.That(t, len(p.options) == 21 && p.selected == 19, len(p.options), p.selected)
+				require.That(t, slices.Equal(sessionNames(m), []string{"Subtask waiting"}), sessionNames(m))
+			} else {
+				require.That(t, len(p.options) == 1, len(p.options))
+				// The outstanding debounce may refresh history, not start
+				// another round of requests for this same picker page.
+				drain(t, m, m.update(last))
+				wantRefresh(t, d)
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestResumeLateArchive(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	owner := proto.SessionSummary{LogicalID: "owner", Title: "Private"}
+	m.recent = []proto.SessionSummary{owner}
+	child := proto.SessionInfo{LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{child}))
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{
+		Sessions: []proto.SessionSummary{owner, {LogicalID: "writer", Title: "Live"}, {LogicalID: "keep", Title: "Keep"}}, Next: "more",
+	}, nil))
+	cmd := m.openResume(false)
+	var last delayedHistory
+	for range 2 {
+		require.That(t, cmd != nil && cmd() == nil)
+		reply := <-m.conn.Events()
+		wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+		last = historyTick(t, m)
+		cmd = m.receive(reply)
+	}
+	p := m.top()
+	require.That(t, cmd == nil && !p.resumeBusy && p.nextPage == "more", "dirty page did not settle")
+	p.moveTo(m, 2)
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{
+		Sessions: []proto.SessionSummary{{LogicalID: "tail", Title: "Tail"}}, Next: "last",
+	}, nil))
+	drain(t, m, m.resumeScrolled(p, 1))
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "more"})
+
+	// The picker advanced before either source confirmed the archive.
+	// Remove the old options without disturbing the chosen row or cursor.
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+	drain(t, m, m.update(last))
+	wantRefresh(t, d, proto.SessionsListParams{LogicalIDs: []string{"owner"}})
+	if len(p.options) != 3 || p.options[0].label != "Live" {
+		t.Error("indexed archive left a selectable parent")
+	}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{child, {LogicalID: "writer", Hidden: true}}))
+	if len(p.options) != 2 || p.options[0].label != "Keep" || p.options[1].label != "Tail" || p.selected != 0 || p.resumePages[1].start != 1 || p.nextPage != "last" {
+		t.Errorf("late archive left stale rows or displaced selection: %d options, selected %d", len(p.options), p.selected)
+	}
+	mustNotContain(t, m, "Private", "Live")
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen).LogicalID == "keep")
+	wantSubscription(t, d, "keep")
+}
+
 func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	m, d := modelFixture(t)
 	first := recentPage(0, "more")

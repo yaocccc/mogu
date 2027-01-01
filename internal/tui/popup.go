@@ -64,6 +64,7 @@ type popup struct {
 	resumeRestart       bool
 	resumeBusy          bool
 	resumeDirty         bool
+	resumeRetried       bool
 	resumePages         []sessionPage
 	stash               any
 	settings            *settingsState

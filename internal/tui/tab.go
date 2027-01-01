@@ -488,6 +488,7 @@ func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 	}
 	m.updateSideChoices(func() {
 		m.updateTitles(m.summaries, r.titleTabs, list)
+		m.pruneResume()
 		for i := range list.Sessions {
 			row := &list.Sessions[i]
 			id, ok := r.titleTabs[row.LogicalID]

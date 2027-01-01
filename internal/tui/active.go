@@ -117,6 +117,13 @@ func (s *daemonScope) hideUntilListed(id string) {
 func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	oldLive := s.running
 	s.running = live
+	// A writer leaving the live set does not restore a session. Carry
+	// its last hide forward unless the new snapshot still owns the ID.
+	for i := range oldLive {
+		if r := &oldLive[i]; r.Hidden && r.LogicalID != "" {
+			s.hideUntilListed(r.LogicalID)
+		}
+	}
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
 		delete(s.hidden, r.LogicalID)
@@ -218,6 +225,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 		s := m.activeScope()
 		m.mergeLive(s, live, true, true)
 		m.keepSummaries(s)
+		m.pruneResume()
 		m.openedLive = true
 		if !first {
 			return
