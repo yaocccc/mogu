@@ -201,11 +201,6 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 			require.Thatf(t, !(layout.DaemonRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || height >= 5 && layout.UsageRow != height-1), "navigation overflows or moved: %+v", layout)
 		}
 	}
-}
-
-func TestSidebarDoesNotDisplayDirectoryOrModel(t *testing.T) {
-	rows := strings.Split(ansi.Strip(sidebarText([]SessionRow{{Name: "Selected"}}, testTheme(), 32, 25)), "\n")
-	require.Thatf(t, !strings.Contains(strings.Join(rows, "\n"), "/very/long/"), "directory handling: %q", rows[:5])
 	for _, width := range []int{1, 4, 8, 16, 28, 32, 48} {
 		checkWidth(t, sidebarText(nil, testTheme(), width, 25), width)
 	}

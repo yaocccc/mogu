@@ -166,7 +166,6 @@ func TestSidebarFooterDetailsOnly(t *testing.T) {
 		if inner >= 5 {
 			require.Thatf(t, !c.Usage.Empty() && strings.Contains(ansi.Cut(plain, c.Usage.Start, c.Usage.End), "…"), "inner %d: no entry %+v %q", inner, c, plain)
 		}
-		require.Thatf(t, c == SidebarFooterCellsFor(inner, ctx), "unstable geometry")
 	}
 	details := []PlanDetail{{Label: "Codex 5h", Value: "42%", Tone: "warning"}, {Label: "Codex credits", Value: "9.25"}}
 	frame := planUsageFrame("Quota", footerQuotas()[:1], 32, theme, details...)

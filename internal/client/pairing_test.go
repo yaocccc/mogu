@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +25,7 @@ const (
 // pairSeen is what the fake daemon observed on the upgrade request.
 type pairSeen struct {
 	path, query, auth, cookie, protocol string
-	first                               proto.PairRequest
+	first                               map[string]any
 }
 
 type pairServer struct {
@@ -154,7 +153,8 @@ func TestPairDaemonApprovedAfterPending(t *testing.T) {
 		seen := <-s.seen
 		// The upgrade contains only the public transport identifier.
 		require.Thatf(t, seen.path == "/prefix/pair" && seen.query == "" && seen.auth == "" && seen.cookie == "" && seen.protocol == proto.WSSubprotocol, "tls=%v: upgrade leaked or misrouted: %+v", tls, seen)
-		require.Thatf(t, seen.first.Version == proto.AuthVersion && seen.first.Invite == testInvite && seen.first.Label == "my laptop", "tls=%v: first frame %+v", tls, seen.first)
+		require.Thatf(t, len(seen.first) == 3 && seen.first["version"] == float64(proto.AuthVersion) &&
+			seen.first["invite"] == testInvite && seen.first["label"] == "my laptop", "tls=%v: wrong pairing request", tls)
 		select {
 		case <-s.closed:
 		case <-time.After(3 * time.Second):
@@ -329,9 +329,4 @@ func TestPairDaemonRejectsInput(t *testing.T) {
 		require.Thatf(t, cred == "" && errors.Is(err, ErrPairInput), "%s: %q %v", name, cred, err)
 	}
 	require.Thatf(t, s.hits.Load() == 0, "invalid input dialed %d times", s.hits.Load())
-}
-
-func TestPairRequestShape(t *testing.T) {
-	b, _ := json.Marshal(proto.PairRequest{Invite: "i", Label: "l"})
-	require.That(t, string(b) == `{"invite":"i","label":"l"}`, string(b))
 }

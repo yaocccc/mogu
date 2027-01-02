@@ -69,7 +69,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: proto.HandoffUnverified}, {name: "mutated_during_read", mutated: true, wantReason: proto.HandoffUnverified}} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
-			mk := transferFakes([]string{"first", "answer", "concurrent"}, nil, 2)
+			mk := transferFakes([]string{"first", "answer", "concurrent"}, 2)
 			a := mk("a")
 			b := &settlementReader{captureRouteFake: mk("b"), entered: make(chan struct{}, 1), release: make(chan struct{}), stillMissing: tc.missing}
 			f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))

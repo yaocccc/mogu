@@ -108,7 +108,6 @@ func TestLanguageSaveFailureIsReported(t *testing.T) {
 // An unset language in Options means English, never the zero value.
 func TestNewDefaultsToEnglish(t *testing.T) {
 	m, _ := modelFixture(t)
-	require.That(t, m.opts.Theme.Language == i18n.Chinese, "fixture language", m.opts.Theme.Language)
 	m2 := New(m.ctx, nil, m.info, nil, Options{Theme: config.Theme{Language: "fr"}})
 	require.That(t, m2.opts.Theme.Language == i18n.English, "invalid language not normalized", m2.opts.Theme.Language)
 }

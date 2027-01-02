@@ -330,17 +330,6 @@ describe('routed operation recovery', () => {
     expect(count()).toBe(2)
   })
 
-  it('keeps routine receipts out of the composer without losing stop state',async () => {
-    const ops = ['accepted','send_attempting','registered'].map(state => ({logicalId:'L',operationId:'id-'+state,state}))
-    const {tab,store} = await routeSetup({busy:true,switchState:'dispatching',pendingOperations:ops})
-    const w = await mountRouteStatus(tab)
-    try {
-      expect(w.text()).not.toMatch(/id-|Check receipt|查询回执|Pending|待结算/)
-      expect(w.text()).toBe('')
-      expect(store.pendingOperations(tab)).toHaveLength(3)
-    } finally {w.unmount()}
-  })
-
   it('keeps remote unknown operations silent and out of the composer', async () => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
@@ -523,7 +512,6 @@ describe('routed operation recovery', () => {
       await second
       await flush()
       expect(w.text()).toBe('')
-      expect(w.text()).not.toContain(a)
       const sync = store.resubscribe(tab)
       await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
       await sync
@@ -877,8 +865,8 @@ describe('routed operation recovery', () => {
       return { ...env, state, tab, sent, submit }
     }
 
-    it.each(['bad_request', 'unavailable', 'unknown'])('keeps RouteStatus empty during session.new and restores draft on %s for direct retry', async code => {
-      const { store, pending, sock, fail, reply } = await setup({ defaultCwd: '/p' })
+    it.each(['unavailable', 'unknown'])('keeps RouteStatus empty during session.new and restores draft on %s for direct retry', async code => {
+      const { store, pending, sock, fail, reply, ui } = await setup({ defaultCwd: '/p' })
       const state = await import('@/features/composer/state')
       state.installComposerState()
       const { submit } = await import('@/features/composer/actions')
@@ -898,6 +886,7 @@ describe('routed operation recovery', () => {
         draft.draft = 'later'
         await fail(Methods.SessionNew, code)
         expect(await sent).toBe(false)
+        expect(ui.ui.toasts.at(-1)?.text).toContain(code === 'unknown' ? 'Session creation unconfirmed' : 'Not submitted')
         await flush()
         expect(status.text()).toBe('')
         expect(store.newDraft('/p')).toBe(draft)

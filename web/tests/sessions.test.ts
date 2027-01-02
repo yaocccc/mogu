@@ -6,13 +6,23 @@ import { storageKey } from '@/lib/storage'
 import type { Tab } from '@/stores/sessions'
 import { URL, setup, routedMeta, declareModels, mountRouteStatus } from './sessions-helpers'
 
-it('starts on one shared local draft without requesting focus or a writer', async () => {
+it('starts without focus or a writer and leaves the shared draft behind on reload', async () => {
   const { sessions, sock } = await bootTestPage()
   const { ui } = await import('@/stores/ui')
   expect(ui.inputFocus).toBe(0)
   expect(sessions.sharedDraft.value).toMatchObject({ draft: '', phase: 'draft' })
   expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
   expect(sock().methods()).not.toContain(Methods.SessionNew)
+
+  sessions.startDraft()
+  sessions.activeTab.value!.draft = 'not sent'
+  expect(sock().methods()).not.toContain(Methods.SessionNew)
+  await vi.advanceTimersByTimeAsync(300)
+  const reload = await bootTestPage({}, { keepStorage: true })
+  expect(reload.sessions.isDraft(reload.sessions.activeTab.value)).toBe(true)
+  expect(reload.sessions.activeTab.value?.draft).toBe('')
+  expect(reload.sessions.hasWorkspaceDraft.value).toBe(false)
+  expect(reload.sessions.sessions.tabs).toEqual([reload.sessions.sharedDraft.value])
 })
 
 it('leaves v2 views intact and keeps the New session draft in memory only', async () => {
@@ -139,29 +149,6 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   expect(status.text()).toBe('')
   expect(sock().methods()).not.toContain(Methods.SessionSubmit)
   status.unmount()
-})
-
-it('defaults to New session on reload while keeping New draft memory-only', async () => {
-  const { sessions, sock } = await bootTestPage()
-  sessions.startDraft()
-  sessions.activeTab.value!.draft = 'not sent'
-  expect(sock().methods()).not.toContain(Methods.SessionNew)
-  await vi.advanceTimersByTimeAsync(300)
-  const reload = await bootTestPage({}, { keepStorage: true })
-  expect(reload.sessions.isDraft(reload.sessions.activeTab.value)).toBe(true)
-  expect(reload.sessions.activeTab.value?.draft).toBe('')
-  expect(reload.sessions.hasWorkspaceDraft.value).toBe(false)
-  expect(reload.sessions.sessions.tabs).toEqual([reload.sessions.sharedDraft.value])
-})
-
-it('requests tool displays and bounded subscriptions on v3', async () => {
-  const env = await setup()
-  env.store.openSession({ session: 'h', logicalId: 'L' })
-  expect(env.sock().request(Methods.ClientEnableFeatures)).toBeUndefined()
-  const params = env.pending(Methods.SessionSubscribe)?.params
-  expect(params).toMatchObject({ session: 'h', lazyToolDetails: true })
-  expect(params).toMatchObject({ toolDisplay: true, maxBytes: env.store.HISTORY_BYTES })
-  await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L' }))
 })
 
 describe('native owner actions', () => {

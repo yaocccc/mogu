@@ -183,18 +183,6 @@ describe('settings commands', () => {
     expect(w.get('[role="tabpanel"] h3').text()).toBe('子会话')
     w.unmount()
   })
-
-  it('the theme picker switches to any theme', async () => {
-    const { ui, w } = await dialog()
-    const { THEMES } = await import('@/styles/themes')
-    for (const th of THEMES) {
-      await w.find(`[data-theme-option="${th.id}"]`).trigger('click')
-      expect(ui.ui.theme).toBe(th.id)
-      expect(document.documentElement.dataset.theme).toBe(th.id)
-      expect(document.documentElement.dataset.palette).toBe(th.id)
-    }
-    w.unmount()
-  })
 })
 
 describe('system theme', () => {

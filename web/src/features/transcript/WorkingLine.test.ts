@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import { narrow } from '@/lib/media'
@@ -16,38 +16,31 @@ afterEach(() => {
 
 const text = () => w!.get('[data-testid="working"]').text()
 
-describe('working line across a resubscribe', () => {
+it('keeps metrics through resubscription only for the same session handle', async () => {
   const working = (turn: number) => ({
     busy: true,
     working: { active: true, present: true, started: new Date().toISOString(), ended: '', turn, input: 0, output: 0 },
   })
+  const t = reactive(readyTab(working(3)))
+  w = mount(WorkingLine, { props: { tab: t } })
+  const row = w.get('[data-testid="working"]').element
+  expect(text()).toContain('3 turns')
 
-  it('keeps the same handle\'s metrics mounted while subscribing, then updates them', async () => {
-    const t = reactive(readyTab(working(3)))
-    w = mount(WorkingLine, { props: { tab: t } })
-    const row = w.get('[data-testid="working"]').element
-    expect(text()).toContain('3 turns')
+  t.phase = 'subscribing'
+  await nextTick()
+  expect(w.get('[data-testid="working"]').element).toBe(row)
+  expect(text()).toContain('3 turns')
 
-    t.phase = 'subscribing'
-    await nextTick()
-    expect(w.get('[data-testid="working"]').element).toBe(row)
-    expect(text()).toContain('3 turns')
+  t.snapshot = snapshot('h1', 9, [], working(4))
+  t.phase = 'ready'
+  await nextTick()
+  expect(w.get('[data-testid="working"]').element).toBe(row)
+  expect(text()).toContain('4 turns')
 
-    t.snapshot = snapshot('h1', 9, [], working(4))
-    t.phase = 'ready'
-    await nextTick()
-    expect(w.get('[data-testid="working"]').element).toBe(row)
-    expect(text()).toContain('4 turns')
-  })
-
-  it('hides a snapshot that belongs to another handle', async () => {
-    const t = reactive(readyTab(working(3)))
-    w = mount(WorkingLine, { props: { tab: t } })
-    t.session = 'h2'
-    t.phase = 'subscribing'
-    await nextTick()
-    expect(w.find('[data-testid="working"]').exists()).toBe(false)
-  })
+  t.session = 'h2'
+  t.phase = 'subscribing'
+  await nextTick()
+  expect(w.find('[data-testid="working"]').exists()).toBe(false)
 })
 
 it('shows only settled line-only totals on narrow screens', async () => {
@@ -75,14 +68,10 @@ it('shows only settled line-only totals on narrow screens', async () => {
   }
 })
 
-describe('working line read-only state', () => {
-  it('shows read-only in either language', () => {
-    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true }) } })
-    expect(text()).toBe('Read-only')
-    w.unmount()
-    language.value = 'zh'
-    w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true }) } })
-    expect(text()).toBe('只读')
-    expect(text()).not.toContain('另一个实例')
-  })
+it('updates the read-only label when the language changes', async () => {
+  w = mount(WorkingLine, { props: { tab: readyTab({ readOnly: true }) } })
+  expect(text()).toBe('Read-only')
+  language.value = 'zh'
+  await nextTick()
+  expect(text()).toBe('只读')
 })

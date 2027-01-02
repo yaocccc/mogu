@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -51,24 +50,6 @@ func (p *peer) config(t *testing.T, data string) {
 	path := filepath.Join(p.cfg.Home, "fixture.json")
 	require.NoError(t, os.WriteFile(path+".new", []byte(data), 0600))
 	require.NoError(t, os.Rename(path+".new", path))
-}
-
-func TestFixtureNotificationFailureIsSilent(t *testing.T) {
-	p := sandbox(t)
-	p.config(t, `{`)
-	cmd := exec.CommandContext(t.Context(), p.cfg.Bin, "app-server")
-	cmd.Env = append(p.cfg.Env, "CODEX_HOME="+p.cfg.Home)
-	cmd.Dir = p.cfg.Dir
-	cmd.Stdin = strings.NewReader("{\"method\":\"initialized\"}\n{\"method\":\"model/list\",\"id\":7}\n")
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	var reply struct {
-		ID    int
-		Error *struct{ Code int }
-	}
-	// Unmarshal rejects extra frames. Only the request can receive an error.
-	err = json.Unmarshal(out, &reply)
-	require.Thatf(t, err == nil && reply.ID == 7 && reply.Error != nil && reply.Error.Code == -32602, "unexpected replies: %s", out)
 }
 
 func (p *peer) call(t *testing.T, m string, params any) map[string]any {

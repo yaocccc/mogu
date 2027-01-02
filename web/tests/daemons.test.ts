@@ -107,12 +107,13 @@ describe('saved daemons', () => {
 })
 
 describe('switching', () => {
-  it('saves and resets one daemon, then brings back the other one’s view and drafts', async () => {
-    const env = await setup()
-    const { store, sessions, sock, open, daemonStore, ui } = env
+  it('switches between LAN daemons with one socket and separate views and drafts', async () => {
+    const { store, sessions, sockets, sock, open, daemonStore, ui } = await setup()
+    const lanA = 'ws://192.168.31.141:8765/ws'
+    const lanB = 'ws://192.168.31.141:9000/ws'
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
+    const a = store.addPairedDaemon({ url: lanA, credential: CA, deviceId: 'a' })
+    const b = store.addPairedDaemon({ url: lanB, credential: CB, deviceId: 'b' })
     let done = store.switchTo(a.id)
     await open({ hostname: 'alpha' }, [{ session: 'x', status: 'working', phase: 'live', cwd: '/p', file: '', nativeId: '', indexName: '', nativeName: '', title: '', modified: 0 }])
     await done
@@ -123,6 +124,8 @@ describe('switching', () => {
     ui.openInspector({ key: 'k', title: 'x', component: {} as never })
     // A call still waiting when we leave ends as "outcome unknown" and is never sent again.
     const sockA = sock()
+    expect(sockA.url).toBe(lanA)
+    expect(sockA.secret).toBe(CA)
     const pending = sessions.openSession({ session: 'h1' })
     expect(sockA.request(Methods.SessionSubscribe)).toBeDefined()
 
@@ -133,8 +136,8 @@ describe('switching', () => {
     expect(store.daemons.previous).toBe(a.id)
     const sockB = await open({ hostname: 'beta', pid: 200, startedAt: 2000 })
     await done
-    expect(sockB.url).toContain(':9000/')
-    expect(sockB.url).not.toContain('mogu_dev_')
+    expect(sockets.filter(s => !s.closed)).toEqual([sockB])
+    expect(sockB.url).toBe(lanB)
     expect(sockB.secret).toBe(CB)
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
     expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
@@ -144,8 +147,11 @@ describe('switching', () => {
     void pending
 
     done = store.switchTo(a.id)
+    expect(sockB.closed).toBe(true)
     await open({ hostname: 'alpha' })
     await done
+    expect(sock().url).toBe(lanA)
+    expect(store.daemons.current).toBe(a.id)
     // Leaving A again without opening New session must still preserve A's in-memory draft.
     expect(sessions.hasWorkspaceDraft.value).toBe(true)
     done = store.switchTo(b.id)
@@ -158,7 +164,7 @@ describe('switching', () => {
     // A's New session keeps its text in memory; B's draft waits in memory under B's address (never written to localStorage).
     expect(sessions.newDraft().draft).toBe('draft on A')
     expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on B')
-    expect(localStorage.getItem(`${NS}:daemon:${B}:views:v3`)).not.toContain('draft on B')
+    expect(localStorage.getItem(`${NS}:daemon:${lanB}:views:v3`)).not.toContain('draft on B')
     done = store.switchTo(b.id)
     await open({ hostname: 'beta', pid: 200, startedAt: 2000 })
     await done
@@ -204,41 +210,6 @@ describe('switching', () => {
     await expect(connection.connect({ url: 'ws://192.168.31.141:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
     vi.unstubAllGlobals()
     expect(sockets).toHaveLength(0)
-  })
-
-  it('switches between daemons on the private network over plain ws://, one connection at a time', async () => {
-    const { store, sessions, sockets, sock, open } = await setup()
-    const P1 = 'ws://192.168.31.141:8765/ws'
-    const P2 = 'ws://10.147.83.2:9000/ws'
-    store.loadDaemons()
-    const a = store.addPairedDaemon({ url: P1, credential: CA, deviceId: 'a' })
-    const b = store.addPairedDaemon({ url: P2, credential: CB, deviceId: 'b' })
-    let done = store.switchTo(a.id)
-    const sockA = await open({ hostname: 'lan-a' })
-    await done
-    expect(sockA.url).toBe(P1)
-    expect(sockA.secret).toBe(CA)
-    sessions.setDraft(sessions.newDraft().id, 'draft on lan A')
-
-    done = store.switchTo(b.id)
-    expect(sockA.closed).toBe(true)
-    const sockB = await open({ hostname: 'lan-b', pid: 300, startedAt: 3000 })
-    await done
-    expect(sockB.url).toBe(P2)
-    expect(sockB.secret).toBe(CB)
-    expect(sockets.filter((s) => !s.closed)).toEqual([sockB])
-    expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
-    expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
-    sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan B')
-
-    done = store.switchTo(a.id)
-    expect(sockB.closed).toBe(true)
-    await open({ hostname: 'lan-a' })
-    await done
-    expect(sock().url).toBe(P1)
-    expect(sessions.newDraft().draft).toBe('draft on lan A')
-    expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on lan B')
-    expect(store.daemons.current).toBe(a.id)
   })
 
   it('reports that an https page cannot reach a private ws:// daemon', async () => {

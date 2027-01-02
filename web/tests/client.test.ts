@@ -61,13 +61,6 @@ describe('MoguClient', () => {
     c.close()
   })
 
-  it('hands the device credential to the secure transport, never in the URL', () => {
-    const c = client()
-    void c.connect()
-    expect(sockets[0].url).toBe('ws://127.0.0.1:8765/ws')
-    expect(sockets[0].secret).toBe(CRED)
-  })
-
   it('by default opens only the encrypted transport: no credential in the URL or subprotocols', () => {
     const opened: { url: string; protocols: unknown }[] = []
     vi.stubGlobal('WebSocket', class {
@@ -101,7 +94,8 @@ describe('MoguClient', () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    expect(s.url).not.toContain('mogu_dev_')
+    expect(s.url).toBe('ws://127.0.0.1:8765/ws')
+    expect(s.secret).toBe(CRED)
     await opened(c, s)
     await expect(ready).resolves.toMatchObject({ protocol: 17 })
     expect(c.state).toBe('open')
@@ -188,11 +182,12 @@ describe('MoguClient', () => {
     expect(sockets.length).toBe(before + 1)
   })
 
-  it('reports a first failure without retrying', async () => {
+  it('reports a first failure without retrying or exposing the device credential', async () => {
     const c = client()
     const ready = c.connect()
     sockets[0].drop()
     await expect(ready).rejects.toBeInstanceOf(MoguError)
+    await expect(ready).rejects.not.toThrow(CRED)
     expect(c.state).toBe('failed')
     vi.advanceTimersByTime(10000)
     expect(sockets.length).toBe(1)
@@ -400,14 +395,6 @@ describe('MoguClient', () => {
     await flush()
     expect(c.error).toMatchObject({ code: 'unauthorized' })
     expect(states.filter((x) => x === 'failed')).toHaveLength(1)
-  })
-
-  it('never puts the token in error messages', async () => {
-    const c = client()
-    const ready = c.connect()
-    sockets[0].drop()
-    const e = await ready.catch((x) => x)
-    expect(String(e.message)).not.toContain('secret-token')
   })
 
   it('refreshes the retry time and error the page shows after each failed reconnect', async () => {

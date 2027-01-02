@@ -21,31 +21,6 @@ type Config struct {
 	PageSize        int
 	// Synthetic disclosure whitelist, opt-in per fixture.
 	PublicHistory []string
-	// Optional aggregate for one test's independent backend instances. It
-	// observes even transient overlap when a switch opens B before closing A.
-	Gauge *WriterGauge
-}
-
-// WriterGauge is an observation point, not a lock that enforces single-writer
-// behavior. A broken caller opening two writers must remain detectable.
-type WriterGauge struct {
-	mu            sync.Mutex
-	current, peak int
-}
-
-func (g *WriterGauge) observe(delta int) {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.current += delta
-	g.peak = max(g.peak, g.current)
-}
-func (g *WriterGauge) Counts() (current, peak int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.current, g.peak
 }
 
 type Counters struct {
@@ -215,7 +190,6 @@ func (f *Fake) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, 
 	}
 	b := &binding{f: f, s: s, source: driver.Source{Key: key, Epoch: r.Epoch}, events: make(chan driver.Event, 64), done: make(chan struct{}), active: make(map[string]bool), approvals: make(map[string]bool)}
 	s.writer = b
-	f.cfg.Gauge.observe(1)
 	f.counts.Opened++
 	f.counts.Writers++
 	f.counts.MaxWriters = max(f.counts.MaxWriters, f.counts.Writers)
@@ -245,7 +219,6 @@ func (b *binding) Close() error {
 		return nil
 	}
 	b.s.writer = nil
-	b.f.cfg.Gauge.observe(-1)
 	b.f.counts.Writers--
 	close(b.done)
 	close(b.events)

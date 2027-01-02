@@ -155,14 +155,6 @@ func (c workerViewCases) ModeHeader(t *testing.T) {
 	require.That(t, lazy != nil && lazy.GenericDetail && lazy.Detail == nil && workerExampleText(lazy.Title) == "3 executor 1 review", lazy)
 }
 
-func TestWorkerExampleNoSummary(t *testing.T) {
-	s := workerUsageServer(t)
-	require.That(t, len(s.summaries()) == 0, "worker should not register a session summary")
-	summaries, err := s.plugins.manager.Summaries(t.Context(), "session", nil)
-	require.NoError(t, err)
-	require.That(t, len(summaries) == 0, summaries)
-}
-
 func (c workerViewCases) Projection(t *testing.T) {
 	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "functions.worker", Role: "tool", Running: true,

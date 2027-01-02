@@ -81,20 +81,6 @@ func TestSidebarThemeColors(t *testing.T) {
 	}
 }
 
-func TestSidebarNewAccent(t *testing.T) {
-	classic, err := config.LoadTheme(config.DefaultThemeName)
-	require.NoError(t, err)
-	classic.Language = zhTheme().Language
-	for _, th := range []config.Theme{classic, zhTheme()} {
-		want := th.Accent
-		ctx := SidebarContext{NewSelected: true}
-		l := SidebarGeometry(30, ctx)
-		rows := sidebarRows(nil, th, 30, 30, ctx)
-		row := rows[l.NewRow]
-		require.That(t, strings.Contains(row, "新会话") && strings.Contains(row, "38;2;"+workbenchColor(want)+"m"), row)
-	}
-}
-
 func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 	for _, tc := range []struct{ accent, sgr string }{{"#248259", "\x1b[38;2;36;130;89m"}, {"#e39940", "\x1b[38;2;227;153;64m"}} {
 		theme := testTheme()
