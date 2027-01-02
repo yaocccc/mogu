@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline Codex 0.153.2 JSONL peer. Never spawns tools or performs network IO."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import re
 import sys
 import time
 import threading
-import uuid
 
 # Refuse to persist even fixture data in a personal home or real worktree.
 ROOT = next((d for d in Path.home().resolve(strict=True).parents
@@ -79,10 +77,12 @@ def count(action, thread=None, turn=None, **settings):
 
 
 def uid():
+    import uuid
     return str(uuid.uuid4())
 
 
 def path(tid):
+    import uuid
     if str(uuid.UUID(tid)) != tid:
         raise ValueError()
     p = DB / (tid + '.json')
@@ -132,6 +132,7 @@ def apply_readback(out, turns, mode):
         out = dict(out, sessionId='6c55d92b-c8a9-4e17-8000-0123456789ac')
     if not turns or not out['turns']:
         return out
+    import copy
     out = copy.deepcopy(out)
     turn = out['turns'][0]
     if mode == 'held-flush':
