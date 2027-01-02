@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -191,7 +190,6 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 	drain(t, m, m.openHandoffPicker())
 	require.That(t, strings.Contains(m.toast.text, "/model"), m.toast.text)
 	noQueuedRequest(t, d)
-	_ = tea.KeyEnter
 }
 
 func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {

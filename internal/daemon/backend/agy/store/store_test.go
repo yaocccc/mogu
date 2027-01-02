@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1056,50 +1057,6 @@ func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
 	require.That(t, store.SanitizeJSON([]byte(`}{`), 4096) == nil)
 }
 
-func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "antigravity-cli")
-	sc, err := store.NewScope(root)
-	require.NoError(t, err)
-	st := store.New(sc)
-
-	// Conversation DB has no trajectory_metadata_blob CWD; summary row has
-	// workspace_uris = NULL and raw_summary containing field 9 -> field 1 URI.
-	db := createConvDB(t, root, "conv-null-ws", "", 17, true)
-	_, err = db.Exec(`DELETE FROM trajectory_metadata_blob`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-
-	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///proj/from-raw-summary"))
-
-	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
-	require.NoError(t, err)
-	_, err = sdb.Exec(`CREATE TABLE conversation_summaries (
-		conversation_id text PRIMARY KEY, title text, preview text, workspace_uris text,
-		source text, parent_conversation_id text, not_fully_idle integer, raw_summary blob
-	)`)
-	require.NoError(t, err)
-	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES
-		('conv-null-ws', 'Null WS', NULL, '17', '', 0, ?)`, []byte(rawSummary))
-	require.NoError(t, err)
-	require.NoError(t, sdb.Close())
-
-	walk := st.NewMetadataWalk(nil)
-	var walkedCWD string
-	require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
-		if m.Key.ID == "conv-null-ws" {
-			walkedCWD = m.CWD
-		}
-		return nil
-	}))
-	require.That(t, walkedCWD == "/proj/from-raw-summary", walkedCWD)
-
-	k, err := sc.Key("conv-null-ws")
-	require.NoError(t, err)
-	hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
-	require.NoError(t, err)
-	require.That(t, hist.CWD == "/proj/from-raw-summary", hist.CWD)
-}
-
 func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
@@ -1337,7 +1294,10 @@ func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
 	require.NoError(t, err)
 	st := store.New(sc)
 
-	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///work/fallback"))
+	// Distinct URIs catch a fallback row being applied to another conversation.
+	rawSummary := func(id string) []byte {
+		return pb{}.msg(9, pb{}.str(1, "file:///work/"+id))
+	}
 
 	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
 	require.NoError(t, err)
@@ -1355,32 +1315,40 @@ func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
 		require.NoError(t, db.Close())
 
 		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES (?, ?, ?, '17', '', 0, ?)`,
-			id, tc.name, tc.ws, []byte(rawSummary))
+			id, tc.name, tc.ws, rawSummary(id))
 		require.NoError(t, err)
 	}
 	// Conflict case: blob CWD disagrees with raw_summary fallback under "[ ]".
 	createConvDB(t, root, "conv-fb-conflict", "/work/other", 17, false)
-	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES ('conv-fb-conflict', 'conflict', '[ ]', '17', '', 0, ?)`, []byte(rawSummary))
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES ('conv-fb-conflict', 'conflict', '[ ]', '17', '', 0, ?)`, rawSummary("conv-fb-conflict"))
 	require.NoError(t, err)
 	require.NoError(t, sdb.Close())
 
-	// Discover (summaryWalk) must resolve "/work/fallback" for every case and reject the conflict.
+	// The catalog's cached walk and paginated discovery must agree, including on SQL NULL.
+	walk := st.NewMetadataWalk(nil)
+	walked := map[string]string{}
+	require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		walked[m.Key.ID] = m.CWD
+		return nil
+	}))
 	page, err := st.Discover(t.Context(), "")
 	require.NoError(t, err)
 	discovered := map[string]string{}
 	for _, m := range page.Entries {
 		discovered[m.Key.ID] = m.CWD
 	}
+	require.Thatf(t, maps.Equal(walked, discovered), "walk: %v, discover: %v", walked, discovered)
 	var reqs []driver.TitleRequest
 	for i, tc := range cases {
 		id := fmt.Sprintf("conv-fb-%d", i)
-		require.Thatf(t, discovered[id] == "/work/fallback", "Discover case %s (%v): got %q want /work/fallback", tc.name, tc.ws, discovered[id])
+		want := "/work/" + id
+		require.Thatf(t, discovered[id] == want, "Discover case %s (%v): got %q want %q", tc.name, tc.ws, discovered[id], want)
 		k, err := sc.Key(id)
 		require.NoError(t, err)
-		reqs = append(reqs, driver.TitleRequest{Key: k, CWD: "/work/fallback"})
+		reqs = append(reqs, driver.TitleRequest{Key: k, CWD: want})
 		hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
 		require.NoError(t, err)
-		require.Thatf(t, hist.CWD == "/work/fallback", "ReadHistory case %s (%v): got %q want /work/fallback", tc.name, tc.ws, hist.CWD)
+		require.Thatf(t, hist.CWD == want, "ReadHistory case %s (%v): got %q want %q", tc.name, tc.ws, hist.CWD, want)
 	}
 	_, hasConflict := discovered["conv-fb-conflict"]
 	require.That(t, !hasConflict, "CWD conflict should be excluded from Discover")

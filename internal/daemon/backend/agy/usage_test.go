@@ -349,14 +349,8 @@ func TestUsageSubprocessArgsExecutableAndGroups(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got:\n%+v\nwant:\n%+v", got, want)
 	}
-	// Verify genuine zero is preserved and positive, and remaining_amount never becomes Credits.
+	// DeepEqual checks the credit fields and percentages but treats -0 as +0.
 	for _, q := range got {
-		if q.Credits != nil || q.UnlimitedCredits {
-			t.Fatalf("unexpected credits populated from remaining_amount: %+v", q)
-		}
-		if q.RemainingPercent == nil {
-			t.Fatalf("missing RemainingPercent: %+v", q)
-		}
 		if *q.RemainingPercent == 0 && math.Signbit(*q.RemainingPercent) {
 			t.Fatalf("negative zero percent in %+v", q)
 		}

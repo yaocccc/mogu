@@ -73,7 +73,8 @@ test('completion, model panel, direct sending and stopping', async () => {
   await input.fill('/new')
   await input.press('Alt+Enter')
   assert.equal(await input.inputValue(), '/new')
-  assert.equal(await page.getByTestId('steer').count(), 0)
+  const controls = () => page.getByTestId('composer-box').locator('button').evaluateAll(buttons => buttons.map(b => b.dataset.testid))
+  assert.deepEqual(await controls(), ['attach', 'model-button', 'send'])
   // The first reply must not revoke completion on the same live owner.
   await input.fill('/fixt')
   await nativeCommand.waitFor({ timeout: 10000 })
@@ -147,7 +148,7 @@ test('completion, model panel, direct sending and stopping', async () => {
   await nativeCommand.waitFor({ timeout: 10000 })
   // A direct send during a held turn is handled without starting a new one.
   await input.fill('from keyboard')
-  assert.equal(await page.getByTestId('steer').count(), 0)
+  assert.deepEqual(await controls(), ['attach', 'model-button', 'stop', 'send'])
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send (Enter)')
   await input.press('Alt+Enter')
   assert.equal(await input.inputValue(), 'from keyboard')
@@ -156,7 +157,7 @@ test('completion, model panel, direct sending and stopping', async () => {
     r.command?.message === 'from keyboard' && r.command.streamingBehavior === 'steer'
   ), 5000, 'busy Enter did not reach the native turn')
   assert.equal(await input.inputValue(), '')
-  assert.equal(await page.getByTestId('queued-message').count(), 0)
+  assert.equal(await page.getByTestId('composer').getByText('from keyboard').count(), 0, 'busy input left in a queue')
   // The input box has exactly the width of the message column.
   const edges = await page.evaluate(() => ['transcript-column', 'composer-column'].map((id) => {
     const r = document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect()
@@ -166,7 +167,7 @@ test('completion, model panel, direct sending and stopping', async () => {
   const [model, stop, submit] = await Promise.all(['model-button', 'stop', 'send'].map(id => page.getByTestId(id).boundingBox()))
   assert.deepEqual([stop.x - model.x - model.width, submit.x - stop.x - stop.width], [6, 6], 'desktop action gaps')
   assert.equal(await page.getByTestId('tab-state').count(), 0)
-  assert.equal(await page.getByTestId('footer-hint').count(), 0)
+  assert.equal(await page.getByTestId('composer-status').innerText(), '')
   const working = await shot(page, 'composer-working')
   await input.press('Escape')
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
@@ -220,12 +221,15 @@ test('phone layout and dark theme', async () => {
 
   const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await sendSettled(dark.page, 'hello dark')
+  await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
+  assert.equal(await dark.page.locator('html').getAttribute('data-palette'), 'dark')
+  const idle = await shot(dark.page, 'composer-idle-dark')
   await footer(dark.page).click()
   await dark.page.getByTestId('model-panel').waitFor()
   await dark.page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
   const darkShot = await shot(dark.page, 'composer-dark-panel')
   assert.deepEqual(dark.errors, [])
-  console.log('screenshots', mobile, mobileInput, darkShot)
+  console.log('screenshots', mobile, mobileInput, idle, darkShot)
   await dark.context.close()
 })
 
@@ -309,7 +313,7 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   assert.equal(sendButton.x - model.x - model.width, 6, 'model and Send gap')
   assert.equal(await box.locator('button').count(), 3)
   assert.equal(await footer(page).getByTestId('model-thinking').count(), 1)
-  assert.equal(await page.getByTestId('footer-hint').count(), 0)
+  assert.equal(await status.innerText(), '')
   assert.equal(await status.getByTestId('header-ctx').count(), 0)
   assert.equal(await header.getByTestId('header-backend').count(), 0)
   assert.equal(await ctx.locator('svg').count(), 1, 'one context icon')
@@ -347,17 +351,9 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   assert.deepEqual(errors, [])
   await context.close()
 
-  // Dark idle, and a phone: no standalone status rows or horizontal overflow.
-  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await sendSettled(dark.page, 'hi dark')
-  await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
-  shots.push(await shot(dark.page, 'composer-idle-dark'))
-  assert.deepEqual(dark.errors, [])
-  await dark.context.close()
-
+  // Phones have no standalone status rows or horizontal overflow.
   const phone = await site.open({ width: 390, height: 844 })
   await sendSettled(phone.page, 'hi phone')
-  await phone.page.getByTestId('stop').waitFor({ state: 'hidden' })
   await phone.page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
   await assertRoundCorners(phone.page)
   const p = await layout(phone.page)
@@ -550,7 +546,7 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   assert.match(await page.getByTestId('composer-input').getAttribute('placeholder'), /Read-only/)
   assert.equal(await page.getByTestId('model-button').isDisabled(), true)
   assert.equal(await page.getByTestId('attach').isDisabled(), true)
-  assert.equal(await page.getByTestId('footer-hint').count(), 0, 'hints for a box you cannot type in')
+  assert.equal(await page.getByTestId('composer-status').innerText(), '', 'hints for a box you cannot type in')
   const header = page.getByTestId('main-header')
   const branch = header.getByTestId('header-branch')
   await header.getByTestId('header-ctx').waitFor({ timeout: 10000 })

@@ -143,12 +143,9 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   expect(first).toMatchObject({ cwd: '/tree', draft: 'first', sending: false })
   expect(sessions.newDraft()).toBe(next)
   expect(next).toMatchObject({ cwd: '/next', draft: 'newer' })
-  const status = await mountRouteStatus(next)
-  expect(status.text()).toBe('')
-  await status.setProps({ tab: first })
-  expect(status.text()).toBe('')
+  expect(first.receipt).toBeUndefined()
+  expect(next.receipt).toBeUndefined()
   expect(sock().methods()).not.toContain(Methods.SessionSubmit)
-  status.unmount()
 })
 
 describe('native owner actions', () => {
@@ -307,15 +304,13 @@ describe('native handoff', () => {
     expect(sock().methods()).not.toContain(Methods.SessionNew)
     expect(sock().methods()).not.toContain(Methods.SessionSubmit)
 
-    // RouteStatus must show neither "Start a separate blank session" nor "Open handoff draft".
-    const draftStatus = await mountRouteStatus(drafted)
-    expect(draftStatus.text()).toBe('')
-    draftStatus.unmount()
-
-    store.activate(tab.id)
-    const sourceStatus = await mountRouteStatus(tab)
-    expect(sourceStatus.text()).not.toContain('Open handoff draft')
-    sourceStatus.unmount()
+    const status = await mountRouteStatus(drafted)
+    try {
+      expect(status.text()).toBe('')
+      store.activate(tab.id)
+      await status.setProps({ tab })
+      expect(status.text()).not.toContain('Open handoff draft')
+    } finally { status.unmount() }
 
     // Clearing the draft text resets handoff metadata and hasWorkspaceDraft.
     expect(store.hasWorkspaceDraft.value).toBe(true)

@@ -159,8 +159,6 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   // Nothing to confirm: no Cancel or Done, the × only closes.
-  assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
-  assert.equal(await dialog.getByTestId('settings-done').count(), 0)
   assert.equal(await dialog.getByRole('button', { name: /^(Cancel|Done|取消|完成)$/ }).count(), 0)
   await closeSettings(page)
 

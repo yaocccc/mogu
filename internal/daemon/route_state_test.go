@@ -21,7 +21,6 @@ func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
 
 	h.logicalID = "new"
 	_ = h.meta()
-	_ = h.snapshot
 	h.ops.Wait()
 	require.That(t, h.routes.presentation == before && len(h.jobs) == 0, "projection scheduled or changed evidence", h.routes.presentation)
 

@@ -490,8 +490,8 @@ func TestWrittenGridBoundedSuffixPreservesCountAndNumbers(t *testing.T) {
 	rows := writtenGrid(b.String(), "big.go", 100, testTheme())
 	require.That(t, len(rows) == 12, len(rows))
 	require.That(t, strings.Contains(ansi.Strip(rows[1]), "490 earlier lines hidden"), rows[1])
-	require.That(t, strings.Contains(ansi.Strip(rows[2]), "491") && strings.Contains(ansi.Strip(rows[2]), "line491"), rows[2])
-	require.That(t, strings.Contains(ansi.Strip(rows[11]), "500") && strings.Contains(ansi.Strip(rows[11]), "line500"), rows[11])
+	mustContainVisual(t, rows[2], "491 │ func line491")
+	mustContainVisual(t, rows[11], "500 │ func line500")
 
 	// Oversized tail lines (>32 KiB within last 10 lines) still render without panicking.
 	hugeTail := strings.Repeat("a", 40<<10) + "\n" + strings.Repeat("b", 40<<10)

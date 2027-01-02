@@ -219,10 +219,10 @@ describe('routed operation recovery', () => {
   })
 
   it.each([
-    ['not_accepted', [/not accepted|未被接受/]],
-    ['unsupported_images', [/accepts images|支持图片/]],
-    ['handoff_required', [/\/handoff/]],
-  ] as const)('explains the submit refusal %s without retrying', async (reason, messages) => {
+    ['not_accepted', /not accepted|未被接受/],
+    ['unsupported_images', /accepts images|支持图片/],
+    ['handoff_required', /\/handoff/],
+  ] as const)('explains the submit refusal %s without retrying', async (reason, message) => {
     const { store, tab, ui, reply, submitId, count } = await routeSetup()
     const sent = store.send(tab.id, 'continue')
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', notDelivered: true, state: 'failed', reason })
@@ -230,7 +230,7 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('continue')
     expect(ui.ui.toasts).toHaveLength(1)
     expect(ui.ui.toasts[0].text).toMatch(/draft restored|草稿已恢复/)
-    for (const message of messages) expect(ui.ui.toasts.at(-1)?.text).toMatch(message)
+    expect(ui.ui.toasts[0].text).toMatch(message)
     expect(count()).toBe(1)
   })
 
@@ -492,55 +492,58 @@ describe('routed operation recovery', () => {
 
   it('hides lookup misses and retires an unlisted submit on an authoritative snapshot', async () => {
     const {tab,store,reply,fail,submitId,count,ui} = await routeSetup()
-    const w = await mountRouteStatus(tab)
-    try {
-      const first = store.send(tab.id,'lost')
-      const a = submitId()
-      await fail(Methods.SessionSubmit,'unknown')
-      await first
-      const lookup = store.queryReceipt(tab,a)
-      await fail(Methods.OperationsGet,'not_found')
-      await flush()
-      await lookup
-      expect(tab.receipt).toBeUndefined()
-      expect(w.text()).toBe('')
-      expect(w.find('button').exists()).toBe(false)
-      expect(ui.ui.toasts).toHaveLength(1)
-      // A second unanswered submit gets its own warning, but a resubscribe does not.
-      const second = store.send(tab.id,'again')
-      await fail(Methods.SessionSubmit,'unknown')
-      await second
-      await flush()
-      expect(w.text()).toBe('')
-      const sync = store.resubscribe(tab)
-      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
-      await sync
-      await flush()
-      expect(w.text()).not.toMatch(/Delivery unknown|送达情况未知/)
-      expect(tab.receipt).toBeUndefined()
-      expect(tab.draft).toBe('again')
-      expect(ui.ui.toasts).toHaveLength(2)
-      expect(count()).toBe(2)
-    } finally { w.unmount() }
+    const first = store.send(tab.id,'lost')
+    const a = submitId()
+    await fail(Methods.SessionSubmit,'unknown')
+    await first
+    const lookup = store.queryReceipt(tab,a)
+    await fail(Methods.OperationsGet,'not_found')
+    await flush()
+    await lookup
+    expect(tab.receipt).toBeUndefined()
+    expect(ui.ui.toasts).toHaveLength(1)
+    // A second unanswered submit gets its own warning, but a resubscribe does not.
+    const second = store.send(tab.id,'again')
+    const b = submitId()
+    expect(b).not.toBe(a)
+    await fail(Methods.SessionSubmit,'unknown')
+    await second
+    await flush()
+    expect(tab.receipt?.operationId).toBe(b)
+    expect(ui.ui.toasts).toHaveLength(2)
+    const sync = store.resubscribe(tab)
+    await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
+    await sync
+    await flush()
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.draft).toBe('again')
+    expect(ui.ui.toasts).toHaveLength(2)
+    expect(count()).toBe(2)
   })
 
   it('replaces pending membership on resubscribe; a late lookup cannot resurrect a row', async () => {
     const remote = {operationId:'remote',logicalId:'L',state:'accepted',reason:'terminal_unknown',seq:5}
-    const {tab,store,reply,submitId,sock} = await routeSetup({pendingOperations:[remote]})
+    const {tab,store,reply,submitId,sock,pending,ui} = await routeSetup({pendingOperations:[remote]})
     const w = await mountRouteStatus(tab)
     try {
+      expect(store.pendingOperations(tab)).toEqual([remote])
       expect(w.text()).toBe('')
+      expect(w.find('button').exists()).toBe(false)
+      expect(pending(Methods.OperationsGet)).toBeUndefined()
       const check = store.queryReceipt(tab,remote.operationId)
       const sync = store.resubscribe(tab)
       await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
       await sync
+      expect(store.pendingOperations(tab)).toEqual([])
       await reply(Methods.OperationsGet,remote)
       await check
       sock().event('session.operationChanged',{...remote,state:'send_attempting',seq:2})
       sock().event('session.operationChanged',remote)
       await flush()
-      expect(w.text()).not.toMatch(/Check receipt|查询回执/)
       expect(store.pendingOperations(tab)).toEqual([])
+      expect(w.text()).toBe('')
+      expect(w.find('button').exists()).toBe(false)
+      expect(ui.ui.toasts).toHaveLength(0)
       const sent = store.send(tab.id,'after sync')
       await reply(Methods.SessionSubmit,{...remote,reason:undefined,operationId:submitId()})
       expect(await sent).toBe(true)

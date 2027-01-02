@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -619,6 +618,3 @@ func TestRecoveryHandleWithPublishedAndDraftHandles(t *testing.T) {
 	require.That(t, s.recoveryHandle("logical-draft") == draft)
 	require.That(t, s.recoveryHandle("missing") == nil)
 }
-
-// Compile-time check that backend.IndexFormat remains usable without schema changes.
-var _ = backend.IndexFormat

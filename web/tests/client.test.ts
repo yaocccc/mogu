@@ -133,7 +133,7 @@ describe('MoguClient', () => {
     }
   })
 
-  it.each([1, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, undefined])('rejects protocol version %s', async protocol => {
+  it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, undefined])('rejects protocol version %s', async protocol => {
     const c = client()
     const ready = c.connect()
     await opened(c, sockets[0], { protocol })

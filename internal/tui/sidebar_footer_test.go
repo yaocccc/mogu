@@ -25,21 +25,22 @@ func footerCells(t *testing.T, m *Model) (y, daemon, gap, settings int) {
 }
 
 func TestSidebarFooterSettingsWithUsage(t *testing.T) {
-	m, d := wideFixture(t)
-	focusLive(t, m, d, "a")
-	y, _, _, end := footerCells(t, m)
+	m, _, _ := wideLiveFixture(t)
+	y, _, _, start := footerCells(t, m)
 	// The padded gear target remains separate from quota meters.
 	setFooter(m, fixtureFooter())
 	_, inner := m.sideContent()
 	ctx, _ := m.sidebarContext(m.height)
 	cells := render.SidebarFooterCellsFor(inner, ctx)
-	require.That(t, m.footerTarget(end+cells.Usage.Start, y) == footerUsage)
-	for x := end; x < end+cells.Settings.End; x++ {
+	usage := start + cells.Usage.Start
+	require.That(t, m.trackUsageHover(start, y) == nil && !m.usageHover.on, "settings armed the usage detail")
+	require.That(t, m.footerTarget(usage, y) == footerUsage && m.trackUsageHover(usage, y) != nil && m.usageHover.on, "usage cells did not arm the detail")
+	for x := start; x < start+cells.Settings.End; x++ {
 		m.update(tea.MouseMotionMsg{X: x, Y: y})
 		ctx, _ := m.sidebarContext(m.height)
 		require.That(t, ctx.SettingsHover && !m.usageHover.on && m.pointerShapeAt(x, y) == pointerHand)
 	}
-	clickAt(t, m, end, y)
+	clickAt(t, m, start, y)
 	require.That(t, m.top() != nil && m.top().tag == "setting")
 	press(t, m, key(tea.KeyEscape))
 }
@@ -111,18 +112,6 @@ func TestSidebarFooterConnectionState(t *testing.T) {
 	if ctx, _ := m.sidebarContext(m.height); !ctx.Connected {
 		t.Fatal("reconnected daemon shown as disconnected")
 	}
-}
-
-// With quota meters, only their cells arm the detail.
-func TestSidebarFooterUsageHoverOnlyOnUsage(t *testing.T) {
-	m, _, _ := wideLiveFixture(t)
-	setFooter(m, fixtureFooter())
-	y, daemon, _, _ := footerCells(t, m)
-	for _, x := range []int{daemon} {
-		require.Thatf(t, m.trackUsageHover(x, y) == nil && !m.usageHover.on, "button at %d armed the usage detail", x)
-	}
-	ux, _ := usageRow(t, m)
-	require.That(t, m.footerTarget(ux, y) == footerUsage && m.trackUsageHover(ux, y) != nil && m.usageHover.on, "usage cells did not arm the detail")
 }
 
 // The footer stays usable without dismissing a pending request.
@@ -464,7 +453,7 @@ func TestSidebarDaemonDelete(t *testing.T) {
 
 // A lost connection keeps the name and address; the card only says offline.
 func TestSidebarDaemonMenuOffline(t *testing.T) {
-	m, d := wideEnglishFixture(t)
+	m, _ := wideEnglishFixture(t)
 	m.info.Hostname, m.info.Version, m.info.Protocol = "cc", "0.1.0", 1
 	m.info.StartedAt = time.Now().Add(-3 * time.Hour).UnixMilli()
 	m.running = []proto.SessionInfo{{Status: proto.StatusWorking}}
@@ -480,7 +469,6 @@ func TestSidebarDaemonMenuOffline(t *testing.T) {
 	_, st, rows := daemonBox(t, m)
 	s := strings.Join(rows, "\n")
 	require.Thatf(t, strings.Contains(rows[cardRow(st, 0)], "cc") && strings.Contains(rows[cardRow(st, 0)+1], "offline") && !strings.Contains(s, "3h") && !strings.Contains(s, "running") && !strings.Contains(s, "PID"), "offline menu %q", rows)
-	_ = d
 }
 
 // A short terminal still fits the menu above the footer with the add button.

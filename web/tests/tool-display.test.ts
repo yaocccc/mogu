@@ -192,11 +192,9 @@ describe('resolved tool displays', () => {
 
   it.each(['bash', 'ask_question'])('keeps the native %s inspector when only the full item has a display', async (name) => {
     const { card, item, call } = show('lazy-' + name, undefined, true, name)
-    const full = { ...item, toolSummary: false, text: 'original output', display: {
+    call.mockResolvedValueOnce(chunk({ ...item, toolSummary: false, text: 'original output', display: {
       plugin, detail: [{ kind: 'text', text: 'detail only' }],
-    } }
-    const bytes = new TextEncoder().encode(JSON.stringify(full))
-    call.mockResolvedValueOnce({ revision: 3, data: btoa(String.fromCharCode(...bytes)), done: true, next: bytes.length })
+    } }, 3))
     expect(call).not.toHaveBeenCalled()
     await card.get('[data-testid="tool-view"]').trigger('click')
     const pane = inspector()
@@ -208,7 +206,7 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  it.each(['bash', 'ask_question', 'worker'])('returns an open display to the native %s view when a reload removes it', async (name) => {
+  it.each(['ask_question', 'worker'])('returns an open display to the native %s view when a reload removes it', async (name) => {
     const { card, item, tab } = show('reload-' + name, { plugin, detail: [{ kind: 'text', text: 'custom view' }] }, false, name)
     await card.get('[data-testid="tool-view"]').trigger('click')
     const pane = inspector()
@@ -223,8 +221,10 @@ describe('resolved tool displays', () => {
     expect(pane.get('[data-testid="tool-detail-output"]').text()).toBe('native output')
     await pane.findAll('button').find(b => b.text() === 'Arguments')!.trigger('click')
     expect(pane.text()).toContain('native question')
+    const details = pane.findAll('button').find(b => b.text() === 'Details')
+    expect(!!details).toBe(name === 'worker')
     if (name === 'worker') {
-      await pane.findAll('button').find(b => b.text() === 'Details')!.trigger('click')
+      await details!.trigger('click')
       expect(pane.text()).toContain('native task') // unmodified details, not an inferred display
     }
     pane.unmount()

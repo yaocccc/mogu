@@ -73,7 +73,6 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
     },
   }))
   await sendSettled(page, 'hi shell')
-  await page.getByTestId('stop').waitFor({ state: 'hidden' })
   // The phone sidebar stays mounted while hidden. Match by file, not recency.
   const current = page.locator('[data-testid="active-entry"][aria-current="page"][title$=".jsonl"]')
   const file = await current.getAttribute('title')

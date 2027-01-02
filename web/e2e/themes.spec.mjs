@@ -122,8 +122,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   assert.equal(await grid.locator('[data-theme-option="nord"]').getAttribute('aria-checked'), 'true')
   const nordGrid = await shot(page, 'themes-settings-nord')
   // A click saves at once: there is no Cancel or Done, and closing keeps it.
-  assert.equal(await page.getByTestId('settings-cancel').count(), 0)
-  assert.equal(await page.getByTestId('settings-done').count(), 0)
+  assert.equal(await page.getByRole('dialog').getByRole('button', { name: /^(Cancel|Done)$/ }).count(), 0)
   assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:theme')), '"nord"')
   await closeSettings(page)
   assert.deepEqual(await html(page), { theme: 'nord', palette: 'nord' })
