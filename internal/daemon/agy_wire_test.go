@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1259,9 +1260,12 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	require.That(t, initCount == 2 && newCount == 1 && resumeCount == 1 && promptCount == 8 && declineCount == 1 && cancelCount == 1, initCount, newCount, resumeCount, promptCount, declineCount, cancelCount)
 }
 
+//go:embed testdata/agy_images.py
+var agyImageSeed string
+
 func seedAgyImages(t testing.TB, profile, root, cwd string, turns, imgBytes int) {
 	t.Helper()
-	out, err := exec.Command("python3", "testdata/agy_images.py", profile, root, cwd, fmt.Sprint(turns), fmt.Sprint(imgBytes)).CombinedOutput()
+	out, err := exec.Command("python3", "-c", agyImageSeed, profile, root, cwd, fmt.Sprint(turns), fmt.Sprint(imgBytes)).CombinedOutput()
 	require.Thatf(t, err == nil, "seed failed: %v: %s", err, out)
 }
 
