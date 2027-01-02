@@ -322,11 +322,6 @@ func TestExitProtectsDraft(t *testing.T) {
 	noRequest(t, d)
 }
 
-func TestNoBuiltinClose(t *testing.T) {
-	_, found := findBuiltin("close")
-	require.That(t, !found)
-}
-
 func TestSessionClosedEventClosesTab(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")

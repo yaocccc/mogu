@@ -150,15 +150,6 @@ describe('TranscriptView', () => {
     expect(md.querySelector('pre .hljs-keyword')?.textContent).toBe('const')
   })
 
-  it('adds a Copy button to code blocks', async () => {
-    const w = view([{ id: 'a/0', role: 'assistant', text: '```\nline one\n```' }])
-    await nextTick()
-    await nextTick()
-    const pre = w.get('pre')
-    expect(pre.get('[data-testid="code-copy"]').element.textContent).toBe('Copy')
-    expect(pre.get('code').element.textContent).toBe('line one\n')
-  })
-
   it('copies only the source, including indentation, blank lines and the final newline', async () => {
     const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue(undefined)
     const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
@@ -166,6 +157,7 @@ describe('TranscriptView', () => {
     await nextTick()
     const pre = w.get('pre')
     expect(pre.get('[data-code-bar] span').text()).toBe('python')
+    expect(pre.get('code').element.textContent).toBe(source)
     const button = pre.get('button[data-testid="code-copy"]')
     expect(button.text()).toBe('Copy')
     await button.trigger('click')

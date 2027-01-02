@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MoguClient } from '@/protocol/client'
-import { Codes, Methods } from '@/protocol/types'
+import { Codes, Methods, PROTOCOL_VERSION } from '@/protocol/types'
 import { MoguError } from '@/protocol/errors'
 import { FakeSocket, flush, info } from './helpers'
 
@@ -139,7 +139,7 @@ describe('MoguClient', () => {
     }
   })
 
-  it.each([1, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16])('rejects protocol version %i', async protocol => {
+  it.each([1, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, undefined])('rejects protocol version %s', async protocol => {
     const c = client()
     const ready = c.connect()
     await opened(c, sockets[0], { protocol })

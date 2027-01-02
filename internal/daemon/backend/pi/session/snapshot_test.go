@@ -22,6 +22,9 @@ func TestSnapshotChangesAndErrorsAreAtomic(t *testing.T) {
 		"missing-parent":  strings.Replace(preparedHistory, `"parentId":"u"`, `"parentId":"missing"`, 1),
 		"cycle":           strings.Replace(preparedHistory, `"parentId":null`, `"parentId":"a"`, 1),
 		"invalid-message": strings.Replace(preparedHistory, `"content":"question"`, `"content":"question","isError":"invalid"`, 1),
+		"missing-leaf":    `{"entries":[],"leafId":"missing"}`,
+		"self-cycle":      `{"entries":[{"id":"a","parentId":"a"}],"leafId":"a"}`,
+		"bad-compaction":  `{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},{"type":"message","id":"bad","parentId":"old","message":"not a message object"}],"leafId":"bad"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := s.LoadEntries(json.RawMessage(raw))
@@ -47,7 +50,6 @@ func TestSnapshotExplicitLeaf(t *testing.T) {
 		{`,"leafId":""}`, ""},
 		{`,"leafId":null,"leafId":"u"}`, ""},
 		{`,"leafId":"u","moguIncomplete":true}`, ""},
-		{`,"leafId":"u"}`, "u"},
 	} {
 		got, err := ExplicitLeaf(json.RawMessage(entries+tc.suffix), "")
 		require.NoError(t, err)

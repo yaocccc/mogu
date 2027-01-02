@@ -24,6 +24,15 @@ describe('quota meters', () => {
     expect(visibleBars(count, width)).toBe(at)
   })
 
+  it('reserves room for the overflow count even at the minimum and maximum widths', () => {
+    expect(visibleBars(0, 288)).toBe(0)
+    expect(visibleBars(2, 100)).toBe(0)
+    expect(visibleBars(4, 100)).toBe(0)
+    expect(visibleBars(4, 211)).toBe(2)
+    expect(visibleBars(8, 411)).toBe(8)
+    expect(visibleBars(9, 600)).toBe(7)
+  })
+
   it('counts down on the daemon clock in compact form and is empty when the reset is unknown', () => {
     const now = Date.UTC(2026, 0, 1)
     expect(quotaCountdown(0, now)).toBe('')

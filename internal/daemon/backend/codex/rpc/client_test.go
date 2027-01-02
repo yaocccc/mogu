@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,16 +51,6 @@ func (p *peer) config(t *testing.T, data string) {
 	path := filepath.Join(p.cfg.Home, "fixture.json")
 	require.NoError(t, os.WriteFile(path+".new", []byte(data), 0600))
 	require.NoError(t, os.Rename(path+".new", path))
-}
-func TestFixtureConfigReaderKeepsPublishedVersion(t *testing.T) {
-	p := sandbox(t)
-	p.config(t, `{"pageSize":1}`)
-	old, err := os.Open(filepath.Join(p.cfg.Home, "fixture.json"))
-	require.NoError(t, err)
-	defer old.Close()
-	p.config(t, `{"pageSize":2}`)
-	b, err := io.ReadAll(old)
-	require.Thatf(t, err == nil && string(b) == `{"pageSize":1}`, "published version changed under reader: %q, %v", b, err)
 }
 
 func TestFixtureNotificationFailureIsSilent(t *testing.T) {

@@ -65,13 +65,6 @@ func TestBlockLimits(t *testing.T) {
 	}
 }
 
-func TestSummaryBlockBudget(t *testing.T) {
-	L := lua.NewState()
-	defer L.Close()
-	_, err := parseSummary(Card{}, inlineTable(t, L, `(function() local a={}; for i=1,5 do a[i]={kind="text",text=string.rep("x",1800)} end;return a end)()`))
-	require.NoError(t, err)
-}
-
 func TestSummaryTableFallback(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()

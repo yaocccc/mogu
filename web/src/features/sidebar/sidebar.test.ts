@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { Methods } from '@/protocol/types'
 import { flush, info, snapshot } from '../../../tests/helpers'
 import { sum, live, boot, mountSidebar, cleanupSidebar } from '../../../tests/sidebar-helpers'
-import { GAUGE_WIDTH, barFillPercent, visibleBars } from './history'
+import { GAUGE_WIDTH, barFillPercent } from './history'
 
 afterEach(cleanupSidebar)
 
@@ -1025,23 +1025,6 @@ describe('Sidebar component', () => {
     expect(barFillPercent(Number.NaN)).toBe(0)
   })
 
-  it('keeps composer rows free of todos extension views', async () => {
-    const env = await boot()
-    const ExtensionStrip = (await import('@/features/notices/ExtensionStrip.vue')).default
-    const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
-    const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
-    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, []))
-    const strip = mount(ExtensionStrip, { props: { tab } })
-    expect(strip.text()).toBe('')
-
-    tab.snapshot = snapshot('a', 2, [], {
-      extensions: [{ key: 'tasks', renderer: 'todos', revision: 1, data: { steps } }],
-    })
-    await nextTick()
-    expect(strip.text()).toBe('')
-    strip.unmount()
-  })
-
   it('reconnects and disconnects cleanly for quota footer state', async () => {
     const env = await boot([], { quotaFooter: { title: 'QUOTA', meters: [{ label: 'Initial', percent: 80 }] } })
     const QuotaFooter = (await import('./QuotaFooter.vue')).default
@@ -1129,22 +1112,6 @@ describe('Sidebar history loading', () => {
 })
 
 describe('sidebar footer', () => {
-  it('fits inline (<3) and stacked (3+) footer quota items beside the daemon name and folds overflow into +N', () => {
-    expect(visibleBars(0, 288)).toBe(0)
-    expect(visibleBars(1, 211)).toBe(1) // inline: 1 item fits narrow sidebar
-    expect(visibleBars(2, 211)).toBe(2) // inline: 2 items fit 220px sidebar
-    expect(visibleBars(2, 288)).toBe(2) // inline: 2 items fit 288px sidebar
-    expect(visibleBars(2, 100)).toBe(0) // ultra-narrow: only "+2"
-    expect(visibleBars(3, 211)).toBe(3) // 220px sidebar fits 3 stacked items
-    expect(visibleBars(4, 211)).toBe(2) // narrow sidebar folds to 2 + "+2"
-    expect(visibleBars(3, 240)).toBe(3) // 320px phone drawer fits 3 items
-    expect(visibleBars(5, 288)).toBe(5) // 288px sidebar fits 5 items
-    expect(visibleBars(8, 288)).toBe(4) // 4 items plus "+4"
-    expect(visibleBars(8, 279)).toBe(3) // default 288px sidebar (279px inner footer) shows 3 items plus "+5" to keep daemon name legible
-    expect(visibleBars(8, 411)).toBe(8) // wide sidebar shows all 8 items
-    expect(visibleBars(4, 100)).toBe(0) // only "+4"
-  })
-
   it('uses horizontal inline layout for <3 meters and stacked layout for 3+ meters with +N overflow', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
     const QuotaFooter = (await import('./QuotaFooter.vue')).default

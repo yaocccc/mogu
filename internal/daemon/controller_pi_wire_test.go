@@ -411,14 +411,6 @@ func TestControllerPiStaleAbort(t *testing.T) {
 	}
 }
 
-func TestControllerPiHandled(t *testing.T) {
-	e, m := controllerPi(t)
-	before := e.w.snapshot(m.Session)
-	e.submit(m.Session, e.pi, "extension", "/fixture-handled", "completed")
-	after := e.w.snapshot(m.Session)
-	require.That(t, len(before.Items) == len(after.Items) && !after.Meta.Busy && len(after.Meta.PendingOperations) <= 0, after.Meta)
-}
-
 func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
 	e, m := controllerPi(t)
 	observer := recoveryPeer(t, e.fixture)

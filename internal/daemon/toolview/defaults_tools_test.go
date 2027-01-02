@@ -28,6 +28,8 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 	tools := []struct {
 		name, args, details, text string
 	}{
+		{"update_plan", `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`,
+			`{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`, "<example-plan task_status=\"active\">{}</example-plan>\nAdvice retained"},
 		{"ask_question", `{"questions":[{"label":"语言","question":"Languages?","options":["Go","TS"],"multiSelect":true}]}`,
 			`{"questions":[{"question":"Languages?","answer":["TS"],"customAnswers":[]}]}`, "User selected TS"},
 		{"web_search", `{"queries":["中文搜索"]}`,
@@ -63,36 +65,6 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 							t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
 						}
 					}
-				}
-			}
-		}
-	}
-}
-
-// update_plan has no host template: cards and details use the generic tool
-// rendering from the unchanged arguments, output and details. A plugin
-// declaration still overrides it like any other tool.
-func TestToolDefaultsPlanIsGeneric(t *testing.T) {
-	const args = `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`
-	const details = `{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
-	const text = "<example-plan task_status=\"active\">{}</example-plan>\nAdvice retained"
-	plugin := compile(t, "steps", `{"driver":["pi","codex"],"tool":"update_plan","card":{"title":"Steps"}}`)
-	for _, driver := range []string{"pi", "codex"} {
-		for _, name := range []string{"update_plan", "functions.update_plan"} {
-			for _, summary := range []bool{false, true} {
-				item := view.Item{Role: "tool", ToolName: name, HasResult: true, ToolSummary: summary,
-					Arguments: json.RawMessage(args), Details: json.RawMessage(details), Text: text}
-				for _, r := range []*toolview.Registry{toolview.Defaults(), toolview.WithDefaults()} {
-					if r.Has(driver, name) || r.Display(driver, item) != nil {
-						t.Fatalf("%s %s matched a default display", driver, name)
-					}
-				}
-				if string(item.Arguments) != args || string(item.Details) != details || item.Text != text {
-					t.Fatalf("raw tool record changed: %+v", item)
-				}
-				d := toolview.WithDefaults(plugin).Display(driver, item)
-				if d == nil || d.Plugin != "steps" || fixtureText(d.Title) != "Steps" || len(d.Detail) != 0 || !d.GenericDetail {
-					t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
 				}
 			}
 		}

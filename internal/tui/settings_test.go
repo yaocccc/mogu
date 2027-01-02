@@ -85,26 +85,6 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSettingGroupSwitchPreview(t *testing.T) {
-	m, d := wideFixture(t)
-	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
-	p := openSetting(t, m)
-	original := m.opts.ThemeName
-	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
-	require.That(t, m.opts.ThemeName != original)
-	press(t, m, key(tea.KeyTab))
-	require.That(t, p.settings.group == "quota" && m.opts.ThemeName == original && m.themePreview == nil)
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
-	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
-	expectUsageRequest(t, d, "backend.tools", `{}`)
-	press(t, m, key(tea.KeyTab, tea.ModShift))
-	require.That(t, p.settings.group == "connection")
-	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
-	expectUsageRequest(t, d, "backend.tools", `{}`)
-	require.That(t, p.settings.group == "appearance")
-}
-
 func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
@@ -152,25 +132,6 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 	require.That(t, m.opts.Theme.Language == i18n.Chinese && strings.Contains(ansi.Strip(box[g.optionY]), "中文"), "clicking the label did not update the details")
 }
 
-func TestSettingDetailsFollowPreferences(t *testing.T) {
-	m, d := wideFixture(t)
-	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
-	p := openSetting(t, m)
-	details := func(value string) string {
-		p.selectValue(value)
-		box, g := m.renderPopup(p, 70, 16)
-		var lines []string
-		for _, row := range box[g.optionY : g.h-3] { // the pane may run below the list
-			lines = append(lines, ansi.Cut(ansi.Strip(row), g.optionRight, g.w))
-		}
-		return strings.Join(lines, "\n")
-	}
-	require.That(t, strings.Contains(details("theme"), "✓ 就绪"), "missing theme sample")
-	press(t, m, key(tea.KeyTab))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	noQueuedRequest(t, d)
-}
-
 // Only Tab and Shift+Tab change groups. Left can still return from a detail.
 func TestSettingTabNavigation(t *testing.T) {
 	m, d := wideFixture(t)
@@ -204,7 +165,10 @@ func TestSettingTabNavigation(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
 	require.That(t, p.settings.group == groups[len(groups)-1].id && m.top() == p, "Shift+Tab did not wrap")
-	press(t, m, key(tea.KeyTab))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	require.That(t, p.settings.group == "connection")
+	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
 	require.That(t, p.settings.group == "appearance", "Tab did not wrap")
 
 	original := m.opts.ThemeName
@@ -384,6 +348,14 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 func TestSettingPanelActionFollowsFocus(t *testing.T) {
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
+	p.selectValue("theme")
+	rows, g := m.renderPopup(p, 70, 16)
+	var detail strings.Builder
+	for _, row := range rows[g.optionY : g.h-3] {
+		detail.WriteString(ansi.Cut(ansi.Strip(row), g.optionRight, g.w))
+	}
+	require.That(t, strings.Contains(detail.String(), "✓ 就绪"), "missing theme sample")
+
 	for _, tc := range []struct{ value, action, hint string }{
 		{"theme", "打开", "浏览配色方案"}, {"language", "切换", "切换界面显示语言"},
 		{"links", "切换", "选择单击时打开还是复制"},

@@ -145,7 +145,9 @@ describe('settings commands', () => {
     const names = ext.commands().map((c) => c.name)
     expect(names).toContain('setting')
     expect(ext.findCommand('setting')?.args).toBeUndefined()
-    for (const n of ['theme', 'language', 'width']) expect(names).not.toContain(n)
+    for (const n of ['theme', 'language', 'width', 'thoughts']) expect(names).not.toContain(n)
+    expect(ext.parseCommand('/thoughts')).toBeNull()
+    expect(ext.runCommand('/thoughts off', null)).toBe(false)
   })
 
   it('the width setting saves 760, 900 or 1200', async () => {

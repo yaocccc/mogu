@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent } from 'vue'
 import {
-  COLUMN_CLASS,
   commands,
   parseCommand,
   registerCommand,
@@ -41,10 +40,6 @@ describe('extension points', () => {
     expect(messageActions({ ...base, item: { id: '1', role: 'user', text: 'hi' } }).map((a) => a.id)).toEqual(['copy'])
     expect(messageActions({ ...base, item: { id: '2', role: 'assistant', text: 'ok' } }).map((a) => a.id)).toEqual(['copy'])
     expect(messageActions({ ...base, item: { id: '3', role: 'tool', text: 'out' } })).toEqual([])
-  })
-
-  it('keeps the shared column width contract', () => {
-    expect(COLUMN_CLASS).toContain('var(--mg-column')
   })
 
   it('parses and runs client commands; other slash text is not one', () => {

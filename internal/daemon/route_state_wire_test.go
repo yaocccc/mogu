@@ -17,8 +17,11 @@ import (
 func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	e, m := controllerPiWithIdle(t, time.Second)
 	h := m.Session
+	before := e.w.snapshot(h)
 	e.submit(h, e.pi, "cmd", "/fixture-handled", "completed")
-	epoch := e.w.snapshot(h).Meta.BindingEpoch
+	after := e.w.snapshot(h)
+	require.That(t, len(after.Items) == len(before.Items) && !after.Meta.Busy && len(after.Meta.PendingOperations) == 0, after.Meta)
+	epoch := after.Meta.BindingEpoch
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	er := e.w.wait(e.w.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}), nil)

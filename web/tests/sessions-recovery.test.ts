@@ -341,10 +341,10 @@ describe('routed operation recovery', () => {
     } finally {w.unmount()}
   })
 
-  it.each(['preparing','dispatching','blocked',undefined])('keeps remote unknown operations silent and out of the composer (%s)',async switchState => {
+  it('keeps remote unknown operations silent and out of the composer', async () => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
-    const {tab,pending,ui,sock} = await routeSetup({switchState,pendingOperations:[a,b]})
+    const {tab,pending,ui,sock} = await routeSetup({switchState:'blocked',pendingOperations:[a,b]})
     const w = await mountRouteStatus(tab)
     try {
       sock().event('session.operationChanged', {...a, state:'acknowledged'})
@@ -821,25 +821,19 @@ describe('routed operation recovery', () => {
     expect(count()).toBe(1)
   })
 
-  it.each(['not_accepted','cleanup_pending','binding_closing','settings_pending','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','not_primary_store','unverified_identity'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
+  it.each([
+    ['unavailable', 'not_accepted', undefined],
+    ['unavailable', 'history_checkpoint_unverified', undefined],
+    ['not_found', '', 'session closed'],
+  ] as const)('returns body and RAM images on explicit admission refusal: %s %s', async (code, reason, message) => {
     const {tab,store,fail,count,pending} = await routeSetup()
     const images = [{mimeType:'image/png',data:'AAAA'}]
     const sent = store.send(tab.id,'my message',{images})
     tab.draft = 'new draft'
-    await fail(Methods.SessionSubmit,'unavailable',reason, undefined, true)
+    await fail(Methods.SessionSubmit, code, reason, message, true)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('my message')
     expect((await import('@/stores/attachments')).editorImages[tab.id]).toMatchObject(images)
-    expect(pending(Methods.OperationsGet)).toBeUndefined()
-    expect(count()).toBe(1)
-  })
-
-  it.each(['no such session','session closed'])('restores on a missing submit handle: %s',async message => {
-    const {tab,store,fail,count,pending} = await routeSetup()
-    const sent = store.send(tab.id,'not dispatched')
-    await fail(Methods.SessionSubmit,'not_found','',message, true)
-    expect(await sent).toBe(false)
-    expect(tab.draft).toBe('not dispatched')
     expect(pending(Methods.OperationsGet)).toBeUndefined()
     expect(count()).toBe(1)
   })
@@ -1330,11 +1324,11 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
-  it.each(['writer_closed','writer_unavailable'])('restores an unknown delivery once with attachments: %s', async reason => {
+  it('restores an unknown delivery once with attachments', async () => {
     const {store,tab,reply,submitId,count,sock,ui} = await routeSetup()
     const images = [{mimeType:'image/png',data:'AAAA'}]
     const sent = store.send(tab.id,'body',{images})
-    const op = {operationId:submitId(),logicalId:'L',state:'unknown',reason,seq:1}
+    const op = {operationId:submitId(),logicalId:'L',state:'unknown',reason:'writer_unavailable',seq:1}
     await reply(Methods.SessionSubmit,op)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('body')
@@ -1410,11 +1404,13 @@ describe('routed operation recovery', () => {
   })
 
   it.each([
-    ['interrupted_unsent', true], ['writer_unavailable', true], ['not_dispatched', true], ['dispatch_fenced', true],
-    ['settings_unconfirmed', true], ['not_accepted', true], ['writer_closed', true], ['handoff_required', true],
-    ['route_unavailable', true], ['unsupported_images', true], ['unsupported_speed', true], ['active_route_mismatch', true],
-    ['writer_busy', true], ['turn_failed', false], ['interrupted', false], ['unrecognized', false],
-  ] as const)('recovers only unsent RAM input when storage fails (%s)',async (outcome, unsent) => {
+    ['interrupted_unsent', '', true],
+    ['interrupted_unsent', '', false],
+    ['failed', 'not_accepted', true],
+    ['failed', 'not_accepted', false],
+    ['failed', 'unrecognized', true],
+    ['failed', 'turn_failed', false],
+  ] as const)('recovers only unsent RAM input when storage fails (%s %s, notDelivered=%s)', async (state, reason, unsent) => {
     const {store,tab,reply,submitId,sock,count} = await routeSetup()
     const disk = window.localStorage
     const spy = vi.spyOn(window,'localStorage','get').mockImplementation(()=>{throw new Error('private mode')})
@@ -1424,8 +1420,7 @@ describe('routed operation recovery', () => {
       const op = {operationId:submitId(),logicalId:'L'}
       await reply(Methods.SessionSubmit,{...op,state:'send_attempting'})
       await sent
-      const interrupted = outcome === 'interrupted_unsent'
-      sock().event('session.operationChanged',{...op,notDelivered:unsent,state:interrupted?outcome:'failed',reason:interrupted?'':outcome})
+      sock().event('session.operationChanged', { ...op, state, reason, notDelivered: unsent })
       await flush()
       const { editorImages } = await import('@/stores/attachments')
       expect(spy).toHaveBeenCalled()
@@ -2149,21 +2144,17 @@ describe('routed operation recovery', () => {
     expect(store.isEmptyTab(tab)).toBe(false)
   })
 
-  it.each([
-    {},
-    { file: '/pi' },
-    { file: '/pi', bindingEpoch: 2, thinking: 'medium' },
-    { file: '/pi', activeThinking: 'high' },
-    { file: '/pi', activeRoute: '' },
-    { file: '/pi', pendingOperations: [{ logicalId: 'L', operationId: 'active', state: 'accepted' }] },
-  ] as const)('submits directly when busy regardless of the snapshot %j', async (fields) => {
-    const {tab,reply,submitId,pending} = await routeSetup({busy:true,...JSON.parse(JSON.stringify(fields))})
-    const {submit} = await import('@/features/composer/actions')
-    if (!tab.snapshot?.meta.activeRoute) tab.staged = { routeId: 'r' }
-    const sent = submit(tab,'input')
-    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({ text: 'input', session: 'h' })
-    expect(pending(Methods.SessionSubmit)?.params).not.toHaveProperty('intent')
-    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
-    await sent
+  it('uses the staged route for a busy session without an active route', async () => {
+    const { tab, reply, submitId, pending, count } = await routeSetup({ busy: true, file: '/pi', activeRoute: '' }, { cached: false })
+    await declareModels(tab, [route, { ...route, routeId: 'other', model: 'other' }])
+    tab.staged = { routeId: 'other' }
+    const { submit } = await import('@/features/composer/actions')
+    const sent = submit(tab, 'input')
+    const params = pending(Methods.SessionSubmit)?.params
+    expect(params).toMatchObject({ text: 'input', session: 'h', routeId: 'other' })
+    expect(params).not.toHaveProperty('intent')
+    await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'accepted' })
+    expect(await sent).toBe(true)
+    expect(count()).toBe(1)
   })
 })

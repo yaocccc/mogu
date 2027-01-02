@@ -20,6 +20,9 @@ const sample = `return {id="demo", description="Test", onLoad=function(m)
     assert(not os and not io and not package and not require and not debug)
     assert(not print and not dofile and not loadfile and not loadstring and not load)
     assert(not string.rep and not ("foo").rep)
+    for _, name in ipairs({"plan", "backend", "accounts", "dashboard", "usage", "sidebar", "action"}) do
+        assert(m[name] == nil, name)
+    end
     local count=0
     m.on("turn.completed", function(e)
         assert(e.event=="turn.completed" and e.backend=="pi")
@@ -78,18 +81,6 @@ func TestReplacementOrdersCallbacksPerPlugin(t *testing.T) {
 		require.NoError(t, <-ran)
 		run(t, m, "demo.show", "", Result{Notify: "1", Editor: "draft "})
 	})
-}
-
-func TestPluginRemovedAPIs(t *testing.T) {
-	for _, name := range []string{"plan", "backend", "accounts", "dashboard", "usage", "sidebar", "action"} {
-		t.Run(name, func(t *testing.T) {
-			m, dir := newTestManager(t)
-			write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
-				assert(m.`+name+` == nil)
-			end}`)
-			require.NoError(t, m.Reload([]string{"demo"}))
-		})
-	}
 }
 
 func TestPluginLifecycle(t *testing.T) {

@@ -160,11 +160,19 @@ func (p *piScenarioRun) stream() {
 
 func (p *piScenarioRun) workers() {
 	p.hold()
-	const args = `{"tasks":[{"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go"}]}`
-	const taskFields = `"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker"`
-	const batch = `"kind":"worker-ui","batchId":"inspect","total":1`
-	const running = `{` + batch + `,"status":"running","tasks":[{` + taskFields + `,"status":"running"}]}`
-	const done = `{` + batch + `,"status":"completed","completed":1,"tasks":[{` + taskFields + `,"status":"completed","usage":{"input":120,"output":45,"turns":1},"activities":[{"id":"child-read-1","type":"tool","status":"completed","label":"read","detail":"cards.go"}]}]}`
+	const inspect = `"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go"`
+	const verify = `"mode":"implement","title":"Verify cards","objective":"Verify cards.go"`
+	const args = `{"tasks":[{` + inspect + `},{` + verify + `}]}`
+	const first = `"index":0,` + inspect + `,"modelId":"test/fixture-worker"`
+	const second = `"index":1,` + verify + `,"modelId":"test/fixture-worker"`
+	const batch = `"kind":"worker-ui","batchId":"inspect","total":2`
+	const running = `{` + batch + `,"status":"running","tasks":[` +
+		`{` + first + `,"status":"running","usage":{"lastInput":120}},` +
+		`{` + second + `,"status":"queued"}]}`
+	const done = `{` + batch + `,"status":"completed","completed":2,"tasks":[` +
+		`{` + first + `,"status":"completed","usage":{"input":120,"output":45,"turns":1},` +
+		`"activities":[{"id":"child-read-1","type":"tool","status":"completed","label":"read","detail":"cards.go"}]},` +
+		`{` + second + `,"status":"completed","result":{"summary":["Cards verified"]}}]}`
 	p.emit(
 		`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"parent","name":"worker","arguments":`+args+`}]}}`,
 		`{"type":"tool_execution_start","toolCallId":"parent","toolName":"worker","args":`+args+`}`,
@@ -186,7 +194,7 @@ func (p *piScenarioRun) workers() {
 	snapshot := p.check("nested read under worker", piScenarioText("Reviewing"))
 	live := parent(snapshot)
 	p.liveRows(snapshot,
-		view.Item{Role: "tool", MessageIndex: 2, ToolID: "parent", ToolName: "worker", Text: "Inspecting", Running: true, HasResult: true, EstimatedTokens: 25},
+		view.Item{Role: "tool", MessageIndex: 2, ToolID: "parent", ToolName: "worker", Text: "Inspecting", Running: true, HasResult: true, EstimatedTokens: 44},
 		view.Item{Role: "assistant", MessageIndex: 3, Text: "Reviewing", Running: true},
 	)
 	p.requirePayload(live.Arguments, args)
@@ -204,11 +212,6 @@ func (p *piScenarioRun) workers() {
 		return p.historyReady(s, 1, 4) && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "Reviewing complete" })
 	})
 	item := parent(final)
-	require.That(p.t, len(final.Items) == 3 && item.Text == "Cards inspected" && !item.Error, final.Items)
+	require.That(p.t, len(final.Items) == 3 && item.HasResult && !item.Running && item.Text == "Cards inspected" && !item.Error, final.Items)
 	p.requirePayload(item.Details, done)
-	var details workerDetails
-	require.NoError(p.t, json.Unmarshal(item.Details, &details))
-	require.That(p.t, item.HasResult && !item.Running && details.Kind == "worker-ui" && len(details.Tasks) == 1 &&
-		details.Tasks[0].Title == "Inspect cards" && details.Tasks[0].Status == "completed", item)
-	require.That(p.t, details.Tasks[0].Usage["output"] == 45, details)
 }

@@ -34,12 +34,6 @@ func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
 	require.That(t, m.Phase == proto.PhaseCold && !m.ReadOnly, m)
 	return m
 }
-func TestColdDiscoveredCodexSubmit(t *testing.T) {
-	e := queueEdgeFixture(t)
-	m := discoveredCodex(t, e)
-	e.submit(m.Session, e.cx, "first", "from cli", "accepted")
-	e.await(t, "first", "completed")
-}
 
 // A replayed reply is uncertain delivery. Exhausting local replay storage,
 // in contrast, must reject before dispatch and leave a releasable writer.

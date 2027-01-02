@@ -754,7 +754,7 @@ describe('session views', () => {
     expect(views()).toEqual([])
     const a = await view(env, 'h40')
     const b = await view(env, 'h41')
-    store.openSession({ session: 'h40' }) // viewed again: not moved, not repeated
+    expect(store.openSession({ session: 'h40' })?.id).toBe(a.id)
     store.newDraft()
     expect(views().map(t => t.id).sort()).toEqual([a.id, b.id].sort())
     await declareModels(draft)

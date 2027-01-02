@@ -957,12 +957,4 @@ describe('session store', () => {
     expect(t.draft).toBe('')
     expect(t.sending).toBe(false)
   })
-
-  it('keeps one tab per session', async () => {
-    const { store, reply } = await setup()
-    const a = store.openSession({ session: 'h9' })!
-    await reply(Methods.SessionSubscribe, snapshot('h9', 1, []))
-    const b = store.openSession({ session: 'h9' })!
-    expect(b.id).toBe(a.id)
-  })
 })
