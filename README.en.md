@@ -9,9 +9,9 @@ Run [Pi](https://pi.dev/), Codex, or Antigravity CLI on your computer. Pick up t
 
 <a id="demo"></a>
 
-[![One session in the terminal, browser, and phone](docs/media/mogu-poster.webp)](https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b)
+https://github.com/user-attachments/assets/f25ba691-24fe-4018-93a8-af4f8587e9d1
 
-[15-second demo](docs/media/mogu.mp4) (English, simulated session)
+30-second demo (English UI, simulated session): Ask the agent to fix a countdown timer in the terminal, start the tests from your phone, then review the diff and results in a desktop browser.
 
 <a id="requirements"></a>
 <a id="build-and-run"></a>

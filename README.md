@@ -9,9 +9,9 @@
 
 <a id="demo"></a>
 
-[![终端、浏览器和手机上的同一会话](docs/media/mogu-poster.webp)](https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b)
+https://github.com/user-attachments/assets/f25ba691-24fe-4018-93a8-af4f8587e9d1
 
-[15 秒演示](docs/media/mogu.mp4)（英文，模拟会话）
+30 秒演示（英文界面，模拟会话）：在终端请助手修复倒计时，用手机发起测试，再到桌面浏览器查看代码改动和测试结果。
 
 <a id="requirements"></a>
 <a id="build-and-run"></a>
