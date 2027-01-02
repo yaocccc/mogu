@@ -4,8 +4,16 @@
 
 [English](#english)
 
+### English
+
+[简体中文](#unreleased)
+
+## v0.6.0 (2027-01-02)
+
+[English](#v060-english)
+
 - [安装](README.md#安装与运行)：GitHub Release 分别提供 `mogud`、`mogu` 和 `mogu-android.apk`，不再合并打包 Linux 程序。校验值见 `SHA256SUMS`。
-- **[RPC v17](docs/protocol.md) 不向后兼容。** 请同步升级 `mogud`、`mogu`、Web 和第三方客户端（`mogu.rpc.v17`）。
+- **[RPC v17](docs/protocol.md) 不向后兼容。** 请先[停写并备份 Mogu 状态和后端原生历史](docs/configuration.md#停写备份与恢复)，再同步升级 `mogud`、`mogu`、Web、Android 和第三方客户端（`mogu.rpc.v17`）。
   - **插件：** 移除 `todo.lua` 示例、`mogu.sidebar.register`、`mogu.action`、`plugins.act` 和不提供数据的 `{ snapshot = true }`。升级前请[停用使用旧接口的脚本](docs/plugins.md)；升级不会自动删除脚本或状态数据。命令、只读面板、会话摘要、工具视图和通知仍可用。
   - **协议：** 移除 `daemon.info.pluginSidebar`、`plugins.sidebarChanged`、`DisplayAction.icon`、`DisplayRow.actions` 和卡片顶层的 `PluginCard.spans`。摘要注册改用 `daemon.info.pluginSummaries` 和 `plugins.changed.summaries`；内置额度底栏改用 `daemon.info.quotaFooter` 和 `usage.footerChanged`。
 - 终端和 Web 新草稿选定 Pi 后，输入 `/` 就能补全当前项目的后端命令，不必先发消息。预览会加载项目扩展，但不会创建会话。修复首轮结束后和回复时命令消失的问题。
@@ -14,15 +22,18 @@
 - 终端的 `/summary` 和 Web 的「摘要」面板按首次派发时间从早到晚列出子任务，刷新或状态变化时不再换位。
 - 父会话可用 `archive_subagent` 归档已结束的直属子会话。Web 和终端的子任务列表默认隐藏空闲的归档项，仍显示进行中、待应答或投递未决的任务。归档不删除历史或工作树，恢复后可再次派发。
 - 创建独立工作树前先检查子会话配置和后端可用性。若创建后派发失败或投递尚未确认，会提示工作树和分支已保留。
+- 重建[工作树](docs/guide.md#新会话的工作树)时，重置同名本地分支前会先请求确认。要保留分支上的独有提交，请取消并改名。
+- 删除未打开的 Pi 会话前会核对未决回执。修复父会话中断后 Pi 子会话仍有输入排队的问题。
+- Web 控件样式随主题切换，手机打开侧栏时收起键盘。
 - Web 设置移除「侧栏」分区和排序偏好。状态分组固定先显示「进行中」，再显示「空闲」，仍可分别折叠。
 - 设置：按 `Tab` / `Shift+Tab` 或点击分组切换，方向键不再换组。编辑子会话配置时，选中名称或描述即可输入，选择「保存」才写入。点击当前分组可返回列表，放弃修改前会先询问。
 
-### English
+### v0.6.0 (English)
 
-[简体中文](#unreleased)
+[简体中文](#v060-2027-01-02)
 
 - [Installation](README.en.md#install-and-run): GitHub Releases now ship `mogud`, `mogu`, and `mogu-android.apk` separately instead of bundling the Linux binaries. See `SHA256SUMS` for checksums.
-- **[RPC v17](docs/protocol.md#english) is a breaking change.** Upgrade `mogud`, `mogu`, Web, and third-party clients together (`mogu.rpc.v17`).
+- **[RPC v17](docs/protocol.md#english) is a breaking change.** [Stop writes and back up Mogu state and native backend history](docs/configuration.md#backup-and-restore), then upgrade `mogud`, `mogu`, Web, Android, and third-party clients together (`mogu.rpc.v17`).
   - **Plugins:** Removed the `todo.lua` example, `mogu.sidebar.register`, `mogu.action`, `plugins.act`, and the no-data `{ snapshot = true }` option. [Disable scripts that use the old APIs](docs/plugins.md#english) before upgrading. The upgrade does not delete scripts or stored state. Commands, read-only panels, session summaries, tool views, and notifications remain available.
   - **Protocol:** Removed `daemon.info.pluginSidebar`, `plugins.sidebarChanged`, `DisplayAction.icon`, `DisplayRow.actions`, and the top-level `PluginCard.spans`. Summary registrations now use `daemon.info.pluginSummaries` and `plugins.changed.summaries`. The built-in quota footer now uses `daemon.info.quotaFooter` and `usage.footerChanged`.
 - In a new terminal or Web draft, select Pi and type `/` to see project commands before sending a message. The preview loads project extensions without creating a session. Commands also stay available after the first turn and during replies.
@@ -31,6 +42,9 @@
 - The terminal’s `/summary` and the Web **Summary** panel keep subtasks in first-dispatch order across refreshes and status changes.
 - Parents can use `archive_subagent` to archive a settled direct child. Web and terminal subtask lists hide idle archives by default but still show running tasks, pending requests and unresolved deliveries. Archiving keeps history and worktrees. Restore a child to reuse it.
 - Mogu checks the subagent configuration and backend availability before creating a separate worktree. If dispatch fails or delivery is unconfirmed, a notice explains that the worktree and branch remain.
+- Recreating a [worktree](docs/guide.md#worktrees-for-new-sessions) now asks before resetting an existing local branch. Cancel and choose another name to keep its unique commits.
+- Mogu checks pending receipts before deleting an unopened Pi session. Fixed input left queued in Pi subagents after a parent interruption.
+- Web controls follow the theme. Opening the sidebar on a phone dismisses the keyboard.
 - Removed the Sidebar section and ordering preferences from Web settings. In status mode, In progress always appears before Idle. Both groups still fold independently.
 - Settings: use `Tab` / `Shift+Tab` or click a group to switch, instead of using the arrow keys. In a subagent profile, focus the name or description to start typing. Only **Save** writes your changes. Click the active group to return to the list. You’ll be asked before discarding edits.
 
