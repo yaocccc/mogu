@@ -13,6 +13,10 @@ import (
 // transcript and the input box; the rest of the frame keeps its geometry.
 func TestMainColumnCappedAndCentered(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
+	screen(m)
+	narrow := m.lay
+	require.Thatf(t, narrow.mainX == narrow.paneX && narrow.mainW == narrow.paneW && narrow.paneW == 90, "layout %+v", narrow)
+
 	m.update(tea.WindowSizeMsg{Width: 220, Height: 36})
 	typeText(t, m, "draft")
 	rowsFit(t, m)
@@ -45,13 +49,4 @@ func TestMainColumnWidth(t *testing.T) {
 			t.Errorf("mainColumnWidth(%d) = %d, want %d", pane, got, want)
 		}
 	}
-}
-
-// Panes no wider than the full-width threshold are unchanged.
-func TestMainColumnNarrowUnchanged(t *testing.T) {
-	m, d := wideFixture(t)
-	focusLive(t, m, d, "a")
-	screen(m)
-	l := m.lay
-	require.Thatf(t, l.mainX == l.paneX && l.mainW == l.paneW && l.paneW == 90, "layout %+v", l)
 }

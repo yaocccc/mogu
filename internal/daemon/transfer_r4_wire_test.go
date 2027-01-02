@@ -16,7 +16,7 @@ import (
 // provisional delta with cold history or cause a reread of the source.
 func TestNativeHandoffStreamReopen(t *testing.T) {
 	cwd := t.TempDir()
-	mk := transferFakes([]string{"first task"}, nil, 1)
+	mk := transferFakes([]string{"first task"}, 1)
 	a, b := mk("a"), mk("b")
 	f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
 	w := recoveryPeer(t, f)

@@ -19,7 +19,7 @@ export async function until(read, predicate, description) {
   throw new Error(`timed out: ${description}\n${typeof last === 'string'? last : JSON.stringify(last)}`)
 }
 // PTY actions go to the actual client, not the daemon. Screen polling reads
-// rendered terminal cells including the model dropdown and inline dialogs.
+// rendered terminal cells, including the resume list and handoff picker.
 export function terminal() {
   // Let the local TUI discover the sandbox daemon. The browser harness's
   // MOGU_URL/TOKEN pair is not a remotely paired TUI credential.
@@ -77,49 +77,6 @@ export function terminal() {
       await until(screen, s => /Handoff to another backend|交接到其他后端/.test(s), 'handoff picker')
       await keys(backendId + '\r')
       await until(screen, s => s.includes('## Current Request'), 'handoff draft ready')
-    },
-    selectCodex() { return this.select('cx · codex-fixture') },
-    async select(label) {
-      await keys('\x0c')
-      // Model IDs alone are ambiguous. The selected backend tab is shown only
-      // by color, so use the All tab, where every model row sits under its
-      // backend heading, and select the row under the wanted heading.
-      const hint = 'tab/←→ backend'
-      const cells = s => s.split('\n').map(r => r.match(/│([^│]*)│\s*$/)?.[1]?.trim() ?? '')
-      const grouped = s => ['cx', 'pi'].every(b => cells(s).includes(b))
-      // The cursor row starts with the ▎ gutter; ✓ marks the chosen route.
-      const routes = s => {
-        let heading = ''
-        return cells(s).map(row => {
-          if (row === 'cx' || row === 'pi') heading = row
-          const model = row.replace(/^▎\s*/, '').replace(/\s+✓$/, '')
-          return { label: heading + ' · ' + model, cursor: row.startsWith('▎') }
-        })
-      }
-      const active = s => routes(s).find(row => row.cursor)?.label
-      let menu = await until(screen, s => s.includes(hint), 'TUI backend filters')
-      for (let i = 0; !grouped(menu) && i < 3; i++) {
-        const before = menu
-        await keys('\t')
-        menu = await until(screen, s => s.includes(hint) && s !== before, 'filter changed')
-      }
-      assert.ok(grouped(menu), 'All backends tab not reached')
-      // Both fixture groups fit on screen. Move toward the requested model:
-      // stepping past the last model would focus Thinking, not wrap around.
-      const rows = routes(menu)
-      const target = rows.findIndex(row => row.label === label)
-      const cursor = rows.findIndex(row => row.cursor)
-      assert.ok(target >= 0 && cursor >= 0, 'missing model or cursor: ' + label)
-      const key = target < cursor ? '\x1b[A' : '\x1b[B'
-      for (let i = 0; active(menu) !== label && i < Math.abs(target - cursor); i++) {
-        const before = active(menu)
-        await keys(key)
-        menu = await until(screen, s => active(s) && active(s) !== before, 'next model row')
-      }
-      assert.equal(active(menu), label)
-      // Enter, unlike a pointer click, applies the row and closes the panel.
-      await keys('\r')
-      await until(screen, s => !s.includes(hint), 'model picker dismissed')
     }
   }
 }

@@ -10,16 +10,9 @@ Supports:
     instead rejects only the new prompt. Create the gate file to finish `usage-hold`.
 """
 
-import base64
-import hashlib
-import json
 import os
-import sqlite3
 import sys
-import threading
 import time
-import urllib.parse
-import uuid
 
 MODELS_DEF = [
     ("gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]),
@@ -33,6 +26,40 @@ LEVEL_LABELS = {
     "high": "High",
     "xhigh": "Extra",
 }
+
+
+def run_models():
+    if os.environ.get("FAKE_AGY_MODELS_FAIL") == "1":
+        sys.stderr.write("models unavailable\n")
+        sys.stderr.flush()
+        sys.exit(1)
+    sys.stderr.write("Fetching available models...\n")
+    sys.stderr.flush()
+    if delay := os.environ.get("FAKE_AGY_MODELS_DELAY"):
+        time.sleep(float(delay))
+    for base_id, base_name, levels in MODELS_DEF:
+        if not levels:
+            sys.stdout.write(f"{base_id:<30}{base_name}\n")
+        else:
+            for lv in levels:
+                model_id = f"{base_id}-{lv}"
+                sys.stdout.write(f"{model_id:<30}{base_name} ({LEVEL_LABELS[lv]})\n")
+    sys.stdout.flush()
+
+
+# Cold model probes each start a process. They never need the ACP agent or store.
+if __name__ == "__main__" and sys.argv[1:2] == ["models"]:
+    run_models()
+    sys.exit(0)
+
+
+import base64
+import hashlib
+import json
+import sqlite3
+import threading
+import urllib.parse
+import uuid
 
 
 def encode_varint(val: int) -> bytes:
@@ -109,25 +136,6 @@ def make_tool_payload(call_id: str, name: str, args_json: str, output: str) -> b
 def make_metadata_blob(cwd: str) -> bytes:
     uri = "file://" + urllib.parse.quote(cwd)
     return pb_len(1, pb_str(1, uri)) + pb_str(7, uri)
-
-
-def run_models():
-    if os.environ.get("FAKE_AGY_MODELS_FAIL") == "1":
-        sys.stderr.write("models unavailable\n")
-        sys.stderr.flush()
-        sys.exit(1)
-    sys.stderr.write("Fetching available models...\n")
-    sys.stderr.flush()
-    if delay := os.environ.get("FAKE_AGY_MODELS_DELAY"):
-        time.sleep(float(delay))
-    for base_id, base_name, levels in MODELS_DEF:
-        if not levels:
-            sys.stdout.write(f"{base_id:<30}{base_name}\n")
-        else:
-            for lv in levels:
-                model_id = f"{base_id}-{lv}"
-                sys.stdout.write(f"{model_id:<30}{base_name} ({LEVEL_LABELS[lv]})\n")
-    sys.stdout.flush()
 
 
 class FakeStore:
@@ -1189,9 +1197,6 @@ def main():
         sys.stderr.write("usage: fake_agy_acp.py <models|acp>\n")
         sys.exit(2)
     sub = sys.argv[1]
-    if sub == "models":
-        run_models()
-        return
     if sub == "acp":
         gemini_dir = ""
         app_data_dir = ""

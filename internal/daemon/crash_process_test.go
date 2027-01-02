@@ -44,8 +44,6 @@ func sameFile(a, b string) bool {
 	return e == nil && f == nil && os.SameFile(x, y)
 }
 
-const crashSubmitID = "crash"
-
 // This is the actual daemon.New + WS serving loop in a separate address space.
 // No debug method, failpoint environment variable or kill path exists in mogud.
 func TestCrashMatrixDaemon(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -74,40 +73,7 @@ func history(t *testing.T, f *dt.Fake, key driver.NativeKey, span driver.Span) d
 	require.NoError(t, err)
 	return h
 }
-func TestMultiBackendFakeWriterOverlap(t *testing.T) {
-	g := new(dt.WriterGauge)
-	f1, f2 := dt.New(dt.Config{Namespace: "A", Gauge: g}), dt.New(dt.Config{Namespace: "B", Gauge: g})
-	b1 := open(t, f1, driver.OpenRequest{})
-	b2 := open(t, f2, driver.OpenRequest{})
-	require.That(t, b1.Source().Key != b2.Source().Key, "instances share an identity")
-	require.NoError(t, b2.Close())
-	require.NoError(t, b1.Close())
-	n, high := g.Counts()
-	require.Thatf(t, n == 0 && high == 2, "writer gauge: current=%d peak=%d", n, high)
-}
 
-func TestMultiBackendFakeCatalog(t *testing.T) {
-	models := []driver.Model{{ID: "alpha", Name: "shared"}, {ID: "beta", Name: "shared"}}
-	for _, ns := range []string{"storage:A", "storage:B"} {
-		f := dt.New(dt.Config{Namespace: ns, PageSize: 1, Models: models, IDs: []string{"fixed:id"}})
-		b := open(t, f, driver.OpenRequest{CWD: "/project"})
-		k := b.Source().Key
-		require.That(t, k.Namespace == ns && k.ID == "fixed:id", k)
-		f.Seed("second", "/project", "", nil)
-		m, err := f.Models(t.Context(), "/project")
-		want := []driver.RouteModel{{Model: models[0]}, {Model: models[1]}}
-		require.That(t, err == nil && reflect.DeepEqual(m, want), m, err)
-		m[0].ID = "unrelated"
-		m, _ = f.Models(t.Context(), "/project")
-		require.That(t, reflect.DeepEqual(m, want), "catalog exposes mutable model slice")
-		p, err := f.Discover(t.Context(), "")
-		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key == k && p.Next != "", p, err)
-		p, err = f.Discover(t.Context(), p.Next)
-		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key.ID == "second" && p.Next == "", p, err)
-		c := f.Counts()
-		require.That(t, c.DiscoveryPages == 2 && c.HistoryReads == 0 && c.AcceptedTurns == 0, c)
-	}
-}
 func TestMultiBackendFakeHistory(t *testing.T) {
 	f := dt.New(dt.Config{})
 	tree := []driver.Record{{ID: "a", Role: "user", Text: "original"}, {ID: "b", Parent: "a", Role: "assistant"}, {ID: "sibling", Parent: "a"}}

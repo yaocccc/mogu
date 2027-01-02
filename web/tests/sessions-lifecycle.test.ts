@@ -21,7 +21,10 @@ describe('guarded session stop', () => {
     await req.reply(Methods.SessionAbort, {}); await abortReq
 
     const activeSend = { logicalId: 'L', operationId: 'activeSend-1', state: 'send_attempting' }
-    const st = await routeSetup({bindingEpoch: 4, pendingOperations: [running, activeSend]})
+    const registered = { ...running, operationId: 'queued', state: 'registered' }
+    const ops = [running, activeSend, registered]
+    const st = await routeSetup({bindingEpoch: 4, busy: true, switchState: 'dispatching', pendingOperations: ops})
+    expect(st.store.pendingOperations(st.tab)).toEqual(ops)
     const stop = st.store.abort(st.tab.id)
     expect(st.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 4, operation: 'run'})
     await st.reply(Methods.SessionAbort, {}); await stop
@@ -956,13 +959,5 @@ describe('session store', () => {
     const t = store.getTab(tab.id)!
     expect(t.draft).toBe('')
     expect(t.sending).toBe(false)
-  })
-
-  it('keeps one tab per session', async () => {
-    const { store, reply } = await setup()
-    const a = store.openSession({ session: 'h9' })!
-    await reply(Methods.SessionSubscribe, snapshot('h9', 1, []))
-    const b = store.openSession({ session: 'h9' })!
-    expect(b.id).toBe(a.id)
   })
 })

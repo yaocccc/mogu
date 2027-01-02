@@ -123,7 +123,6 @@ func TestWorkerExampleViews(t *testing.T) {
 	t.Run("NoRecordingFailure", c.NoRecordingFailure)
 	t.Run("LongBatch", c.LongBatch)
 	t.Run("DeferredRunningCard", c.DeferredRunningCard)
-	t.Run("BrokenRecordingsFitCardBudget", c.BrokenRecordingsFitCardBudget)
 	t.Run("LeanRunningSnapshot", c.LeanRunningSnapshot)
 }
 
@@ -153,14 +152,6 @@ func (c workerViewCases) ModeHeader(t *testing.T) {
 	item.ToolSummary = true
 	lazy := r.Display("pi", item)
 	require.That(t, lazy != nil && lazy.GenericDetail && lazy.Detail == nil && workerExampleText(lazy.Title) == "3 executor 1 review", lazy)
-}
-
-func TestWorkerExampleNoSummary(t *testing.T) {
-	s := workerUsageServer(t)
-	require.That(t, len(s.summaries()) == 0, "worker should not register a session summary")
-	summaries, err := s.plugins.manager.Summaries(t.Context(), "session", nil)
-	require.NoError(t, err)
-	require.That(t, len(summaries) == 0, summaries)
 }
 
 func (c workerViewCases) Projection(t *testing.T) {
@@ -315,7 +306,7 @@ func (c workerViewCases) FinalMetricsAndActivity(t *testing.T) {
 	require.That(t, !strings.Contains(string(marshal([]any{d, task})), "private/model"), "execution model leaked")
 	workerExampleContains(t, task.Blocks, "edit", "parser.go", "run", "make test")
 	require.That(t, !strings.Contains(string(marshal(task)), "Task interrupted"), "duplicated batch payload")
-	workerExampleContains(t, item.Details, "Task interrupted", "Missing permissions")
+	require.That(t, d.GenericDetail && d.Detail == nil, "batch payload must remain accessible in native details")
 }
 
 func (c workerViewCases) ActivityPreview(t *testing.T) {
@@ -399,7 +390,6 @@ func (c workerViewCases) Guards(t *testing.T) {
 	d := r.Display("pi", item)
 	// No rows or other card content: fall back to the native item, including its error.
 	require.That(t, d == nil, d)
-	workerExampleContains(t, item.Details, "Missing task")
 	item.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[null,
 		{"objective":"No descriptor","status":"running","startedAt":1000},
 		{"index":9,"status":"queued","transcript":"invalid","result":{"status":"failed"}}]}`)
@@ -408,8 +398,8 @@ func (c workerViewCases) Guards(t *testing.T) {
 	rows := d.Blocks[0].Rows
 	require.That(t, rows[0].Key == "" && rows[0].Action == nil && rows[0].Timer.FinishedAt == 0, rows[0])
 	require.That(t, rows[1].Key == "9" && rows[0].Spans[0].Text == "Task", rows)
-	workerExampleTask(t, r, item, rows[1])
-	workerExampleContains(t, item.Details, "No descriptor")
+	task := workerExampleTask(t, r, item, rows[1])
+	require.That(t, !strings.Contains(string(marshal(task)), "No descriptor"), "unindexed task leaked into task 9")
 	workerExampleMarker(t, rows[1], "!", "danger", "failed")
 	workerExampleMarker(t, rows[0], "[loading]", "accent", "running")
 }
@@ -526,16 +516,19 @@ func (c workerViewCases) LongBatch(t *testing.T) {
 		}
 		if i%2 == 0 {
 			task["title"] = fmt.Sprintf("Check recording %d", i)
+			task["transcript"] = map[string]any{"version": 1, "id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i)}
 		}
 		tasks = append(tasks, task)
 	}
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: marshal(map[string]any{
 		"kind": "worker-ui", "status": "completed", "batchId": "long-batch", "tasks": tasks,
+		"startedAt": 1000, "snapshotAt": 8000,
 	})}
 	full := r.Display("pi", item)
 	item.ToolSummary = true
 	lazy := r.Display("pi", item)
 	require.That(t, lazy != nil && lazy.Detail == nil && len(lazy.Blocks[0].Rows) == 12, "lost long batch summary")
+	require.That(t, lazy.Timer != nil && lazy.Timer.FinishedAt == 8000, lazy.Timer)
 	encoded := string(marshal(lazy))
 	require.That(t, len(encoded) <= 8<<10, "verbose card")
 	workerExampleSingleLine(t, lazy.Blocks[0].Rows, summary[:40], "Task 0 checked", "20k")
@@ -545,7 +538,8 @@ func (c workerViewCases) LongBatch(t *testing.T) {
 		require.That(t, row.Key == fmt.Sprint(i) && row.Timer != nil, row)
 		task := workerExampleTask(t, r, item, row)
 		require.That(t, len(marshal(task)) <= 64<<10, "task budget")
-		workerExampleContains(t, task.Blocks, objective, context, paths[len(paths)-1], summary, fmt.Sprintf("Task %d checked", i), "make test")
+		workerExampleContains(t, task.Blocks, objective, context, paths[len(paths)-1], "make test")
+		workerExampleContains(t, workerExampleBlock(t, task, "Report").Spans, summary, fmt.Sprintf("Task %d checked", i))
 		require.That(t, strings.Count(string(marshal(task)), " checked") == 1, "other tasks in inspector")
 	}
 	require.That(t, full != nil && full.GenericDetail && full.Detail == nil && string(marshal(full)) == encoded, "full and lazy card differ")
@@ -594,46 +588,19 @@ func (c workerViewCases) DeferredRunningCard(t *testing.T) {
 	require.That(t, h.snapshot.Items[0].Display == nil, "native item modified")
 }
 
-func (c workerViewCases) BrokenRecordingsFitCardBudget(t *testing.T) {
-	r := c.views
-	// Opaque third-party references must not affect the task brief or report.
-	var tasks []string
-	for i, title := range []string{"Missing recording", "Incomplete recording", "No recording", "Invalid recording", "Slow recording"} {
-		ref := fmt.Sprintf(`,"transcript":{"version":1,"id":"00000000-0000-4000-8000-%012d"}`, i+3)
-		if i == 2 {
-			ref = ""
-		}
-		tasks = append(tasks, fmt.Sprintf(`{"index":%d,"title":%q,"objective":%q,"status":"completed","mode":"implement",
-			"modelId":"test/fixture-worker","sessionMode":"fork","requestedPreset":"normal","startedAt":%d,"finishedAt":2000,
-			"usage":{"input":1,"output":1,"turns":1},"activities":[],"result":{"status":"completed","summary":[%q]}%s}`,
-			i, title, title+" objective", 1000+i, title, ref))
-	}
-	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","batchId":"fixture-batch","status":"completed",
-		"startedAt":1000,"snapshotAt":2000,"total":5,"completed":5,"tasks":[` + strings.Join(tasks, ",") + `]}`)}
-	d := r.Display("pi", item)
-	require.That(t, d != nil && len(d.Blocks[0].Rows) == 5, "broken recording batch exceeded projection budgets")
-	require.That(t, d.Timer != nil && d.Timer.FinishedAt == 2000, d.Timer)
-	require.That(t, d.Detail == nil && d.GenericDetail, d)
-	for _, row := range d.Blocks[0].Rows {
-		task := workerExampleTask(t, r, item, row)
-		title := row.Spans[0].Text
-		workerExampleContains(t, task.Blocks, title+" objective", "Report", title)
-	}
-}
-
 // A lean running snapshot drops each task's objective to an empty string,
 // omits results and the payload, and keeps at most the latest activity. Cards
 // and tasks stay intact without inventing a task brief.
 func (c workerViewCases) LeanRunningSnapshot(t *testing.T) {
 	r := c.views
-	details := `{"kind":"worker-ui","batchId":"lean","limit":2,"startedAt":1000,"snapshotAt":9000,
+	details := `{"kind":"worker-ui","originToolCallId":"lean","limit":2,"startedAt":1000,"snapshotAt":9000,
 		"total":2,"completed":1,"tasks":[
 		{"index":0,"mode":"executor","title":"Fix parser","objective":"","status":"completed","requestedPreset":"normal",
 		 "resolvedPreset":"deep","modelId":"test/lean-worker","attempt":1,"startedAt":1000,"finishedAt":4000,
 		 "usage":{"input":40,"lastInput":1500,"output":700,"turns":3},
 		 "activities":[{"id":"a9","type":"tool","status":"completed","label":"bash","detail":"make test","at":3900}],
 		 "transcript":{"version":1,"id":"00000000-0000-4000-8000-00000000000a"}},
-		{"index":1,"mode":"review","title":"Review parser","objective":"","status":"running","requestedPreset":"normal",
+		{"index":3,"mode":"review","title":"Review parser","objective":"","status":"running","requestedPreset":"normal",
 		 "modelId":"test/lean-worker","attempt":1,"startedAt":2000,"usage":{"input":10,"lastInput":2600,"output":300,"turns":1},
 		 "activities":[],"transcript":{"version":1,"id":"00000000-0000-4000-8000-00000000000b"}}]}`
 	item := view.Item{ID: "worker-result", ToolName: "worker", Role: "tool", Running: true, Details: json.RawMessage(details)}
@@ -668,8 +635,9 @@ func (c workerViewCases) LeanRunningSnapshot(t *testing.T) {
 	}
 	require.That(t, !strings.Contains(string(marshal(d)), ".transcript"), "display leaked transcript RPC")
 
+	// Without a batch ID, usage keys use the originating call and the actual task index.
 	liveUsage := r.Usage("pi", item.ToolName, "call", item.Details)
 	require.That(t, len(liveUsage) == 2 && liveUsage[0] == toolview.Live{ID: "lean:0", Input: 1500, Output: 700, Turns: 3}, liveUsage)
-	require.That(t, liveUsage[1] == toolview.Live{ID: "lean:1", Input: 2600, Output: 300, Turns: 1}, liveUsage)
+	require.That(t, liveUsage[1] == toolview.Live{ID: "lean:3", Input: 2600, Output: 300, Turns: 1}, liveUsage)
 	require.That(t, string(item.Details) == details, "native item modified")
 }

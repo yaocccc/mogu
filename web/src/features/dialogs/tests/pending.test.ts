@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { Dialog } from '@/protocol/types'
 import { deadline, dialogKey, expired, forgetAnswered, fractionLeft, pendingDialogs, secondsLeft } from '../pending'

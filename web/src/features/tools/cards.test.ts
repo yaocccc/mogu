@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // jsdom: highlighted code goes through DOMPurify (see tests/markdown.test.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, h, provide, reactive, type Component } from 'vue'
 import type { Item } from '@/protocol/types'
 import { resolveToolCard } from './resolve'
@@ -16,6 +16,7 @@ beforeEach(() => {
   language.value = 'en'
 })
 afterEach(() => closeInspector())
+enableAutoUnmount(afterEach)
 
 function card(item: Item) {
   const spec = resolveToolCard(item)!
@@ -129,7 +130,6 @@ describe('built-in tool cards', () => {
     await w.get('[data-testid="tool-toggle"]').trigger('click')
     expect(w.findAll('[data-kind]').map(r => r.text())).toEqual(['-old', '-end', '+x', '+x', '+x', '+x', '+x', '+x'])
     expect(w.get('[data-testid="more-lines"]').text()).toContain((added + 2 - 8) + ' more lines')
-    w.unmount()
   })
 
   it('edit: a failed call shows the error, not a change', async () => {
@@ -214,7 +214,6 @@ describe('built-in tool cards', () => {
     expect(page.findAll('[data-testid="call-list"] li')).toHaveLength(3)
     expect(page.text()).toContain('await tools.worker(...)')
     expect(page.text()).not.toContain('wait for batch')
-    page.unmount()
   })
 
   it('generic: arguments and output as text', async () => {
@@ -248,11 +247,13 @@ describe('built-in tool cards', () => {
     expect(ui.inspector.map((p) => p.key)).toEqual(['tool:tool:n'])
   })
 
-  it('details page shows a whole diff and follows the language', async () => {
-    language.value = 'zh'
+  it('shows the full edit preview and relabels it on a language change', async () => {
     const page = mount(GenericToolDetail, {
       props: { item: { id: 't', role: 'tool', toolName: 'edit', arguments: { path: 'x', oldText: 'a', newText: 'b' }, hasResult: true }, tab: null, session: '', readonly: true },
     })
+    expect(page.text()).toContain('preview, not a recorded diff')
+    language.value = 'zh'
+    await page.vm.$nextTick()
     expect(page.text()).toContain('修改')
     expect(page.findAll('[data-kind]').map((r) => r.attributes('data-kind'))).toEqual(['-', '+'])
   })
@@ -374,7 +375,7 @@ describe('built-in tool cards', () => {
       expect(page.text()).toContain('"query": "hello"')
       expect(page.text()).toContain('"count": 42')
     } finally {
-      stringifySpy.mockRestore(); output.unmount(); page.unmount()
+      stringifySpy.mockRestore()
       if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure)
       if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard)
     }

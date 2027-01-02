@@ -266,6 +266,12 @@ describe('running sessions', () => {
     const w = mountComposer(env, tab)
     await env.reply(Methods.SessionModels, catalog)
     await type(w, 'turn left')
+    expect(w.get('[data-testid="send"]').attributes('title')).toBe('Send (Enter)')
+    expect(w.get('textarea').attributes('placeholder')).toBe('Send a message')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    await flush()
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+    expect(w.get('textarea').element.value).toBe('turn left')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
     const first = await acceptSubmit(env)
@@ -316,16 +322,6 @@ describe('running sessions', () => {
   }
   const submitted = (env: Env) => env.pending(Methods.SessionSubmit)?.params as { operationId: string; text: string } | undefined
 
-  it('keeps Send and its placeholder unchanged during a turn', async () => {
-    const { env, w } = await routedBusy({})
-    await type(w, 'tap')
-    expect(w.get('[data-testid="send"]').attributes('title')).toBe('Send (Enter)')
-    expect(w.get('textarea').attributes('placeholder')).toBe('Send a message')
-    await w.get('[data-testid="send"]').trigger('click')
-    await flush()
-    expect(submitted(env)).toMatchObject({ text: 'tap' })
-  })
-
   it('prevents duplicate submissions only while the RPC is in flight', async () => {
     const { env, tab, w } = await routedBusy({})
     await type(w, 'later')
@@ -344,15 +340,6 @@ describe('running sessions', () => {
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     expect(submitted(env)).toMatchObject({ text: 'now' })
-  })
-
-  it('does not submit on Alt+Enter during a turn', async () => {
-    const { env, w } = await routedBusy({})
-    await type(w, 'hold')
-    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
-    await flush()
-    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
-    expect(w.get('textarea').element.value).toBe('hold')
   })
 
   it('sends slash prompts directly while busy', async () => {

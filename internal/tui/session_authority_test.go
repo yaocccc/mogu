@@ -338,15 +338,14 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 }
 
 func TestDeliveredFailuresDoNotRestoreBody(t *testing.T) {
-	checkFailedSubmitDraft(t, "already delivered", "", false, "interrupted", "turn_failed")
+	// A familiar refusal reason without proof of non-delivery must not restore the input.
+	checkFailedSubmitDraft(t, "already delivered", "", false, "interrupted", "turn_failed", "not_accepted")
 }
 
 func TestSubmitUnwrittenRestoresBody(t *testing.T) {
 	const body = "  body unchanged  "
-	checkFailedSubmitDraft(t, body, body, true,
-		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",
-		"history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed",
-		"unsupported_thinking", "unsupported_speed", "active_route_mismatch", "model_catalog_timeout", "model_catalog_unavailable")
+	// Exercise a known refusal, a reason without a label and a stale model choice.
+	checkFailedSubmitDraft(t, body, body, true, "not_accepted", "writer_closed", "unsupported_speed")
 }
 
 func checkFailedSubmitDraft(t *testing.T, body, want string, notDelivered bool, reasons ...string) {

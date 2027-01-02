@@ -40,22 +40,6 @@ func TestDraftCompact(t *testing.T) {
 	mustContain(t, m, "▄████▄", "project ⌄")
 }
 
-func TestNewSessionFirstInput(t *testing.T) {
-	m, d := modelFixture(t)
-	if !m.cur.unlisted() || m.View().Cursor == nil {
-		t.Fatal("new session needs composer cursor")
-	}
-	typeText(t, m, "Hi")
-	if !m.cur.unlisted() || m.cur.editor.Value() != "Hi" {
-		t.Fatal("typing did not enter draft exactly once")
-	}
-	press(t, m, key('n', tea.ModCtrl))
-	if m.cur.editor.Value() != "Hi" {
-		t.Fatal("lost draft")
-	}
-	noRequest(t, d)
-}
-
 func TestTabKeepsDraftFocus(t *testing.T) {
 	for name, width := range map[string]int{"wide": 120, "narrow": 50} {
 		t.Run(name, func(t *testing.T) {
@@ -84,6 +68,7 @@ func TestNewSessionShortcut(t *testing.T) {
 	_, l := sideLayout(m)
 	rows := rowsOf(m)
 	require.That(t, strings.Contains(rows[l.NewRow], "^N"), rows[l.NewRow])
+	require.That(t, m.cur.unlisted() && m.View().Cursor != nil, "new session needs composer cursor")
 	typeText(t, m, "keep!")
 	press(t, m, key(tea.KeyBackspace))
 	require.That(t, m.cur.unlisted() && m.cur.editor.Value() == "keep")

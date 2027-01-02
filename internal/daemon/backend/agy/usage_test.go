@@ -132,38 +132,22 @@ func (r *usageRig) calls(t *testing.T) []usageCallRecord {
 	return out
 }
 
-func TestDriverImplementsUsageProvider(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	// Non-existent executable proves UsageProviders performs no IO.
-	d, err := agy.New(agy.Config{
-		Bin:  filepath.Join(home, "does-not-exist"),
-		Root: filepath.Join(home, ".gemini", "antigravity-cli"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	up, ok := any(d).(driver.UsageProvider)
-	if !ok {
-		t.Fatal("agy.Driver does not implement driver.UsageProvider")
-	}
-	if _, ok := any(d).(driver.AccountProvider); ok {
-		t.Fatal("agy.Driver must not implement driver.AccountProvider")
-	}
-	got := up.UsageProviders()
-	if !slices.Equal(got, []string{"antigravity"}) {
-		t.Fatalf("UsageProviders() = %v, want [antigravity]", got)
-	}
-	// Mutating the returned slice must not affect subsequent calls.
-	got[0] = "mutated"
-	if again := up.UsageProviders(); !slices.Equal(again, []string{"antigravity"}) {
-		t.Fatalf("UsageProviders() after mutation = %v, want [antigravity]", again)
-	}
-}
-
 func TestUsageRejectsUnknownProviderWithoutRunningCommand(t *testing.T) {
 	r := newUsageRig(t)
 	r.setConfig(t, map[string]any{"stdout": `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`})
+
+	var provider driver.UsageProvider = r.d
+	if _, ok := provider.(driver.AccountProvider); ok {
+		t.Fatal("agy.Driver must not implement driver.AccountProvider")
+	}
+	providers := provider.UsageProviders()
+	if !slices.Equal(providers, []string{"antigravity"}) {
+		t.Fatalf("unexpected providers: %v", providers)
+	}
+	providers[0] = "mutated"
+	if !slices.Equal(provider.UsageProviders(), []string{"antigravity"}) {
+		t.Fatal("UsageProviders returned a shared slice")
+	}
 
 	for _, bad := range []string{"", "openai-codex", "anthropic", "Antigravity", "agy"} {
 		got, err := r.d.UsageFor(t.Context(), bad)
@@ -365,14 +349,8 @@ func TestUsageSubprocessArgsExecutableAndGroups(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got:\n%+v\nwant:\n%+v", got, want)
 	}
-	// Verify genuine zero is preserved and positive, and remaining_amount never becomes Credits.
+	// DeepEqual checks the credit fields and percentages but treats -0 as +0.
 	for _, q := range got {
-		if q.Credits != nil || q.UnlimitedCredits {
-			t.Fatalf("unexpected credits populated from remaining_amount: %+v", q)
-		}
-		if q.RemainingPercent == nil {
-			t.Fatalf("missing RemainingPercent: %+v", q)
-		}
 		if *q.RemainingPercent == 0 && math.Signbit(*q.RemainingPercent) {
 			t.Fatalf("negative zero percent in %+v", q)
 		}
@@ -715,6 +693,9 @@ func TestUsageErrorsOversizedAndSanitization(t *testing.T) {
 	dMissing, err := agy.New(agy.Config{Bin: missingBin})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := dMissing.UsageProviders(); !slices.Equal(got, []string{"antigravity"}) {
+		t.Fatalf("providers with missing executable: %v", got)
 	}
 	if _, err := dMissing.UsageFor(t.Context(), "antigravity"); !errors.Is(err, driver.ErrUnavailable) || strings.Contains(err.Error(), missingBin) {
 		t.Fatalf("missing bin error = %v", err)

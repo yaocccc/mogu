@@ -30,26 +30,11 @@ func run(t *testing.T, m *Manager, name, args string, want Result) {
 	require.Thatf(t, err == nil && r == want, "%s %q = %+v %v, want %+v", name, args, r, err, want)
 }
 
-func TestMigratedExamples(t *testing.T) {
-	m := loadExamples(t, "devFlow")
-	if !slices.Equal(m.IDs(), []string{"devFlow"}) {
-		t.Fatalf("ids %v", m.IDs())
-	}
-	list, err := m.List(m.IDs())
-	require.NoError(t, err)
-	names := map[string]string{"devFlow": "Dev Flow"}
-	for _, info := range list {
-		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
-	}
-	for _, old := range []string{"todo", "quota", "plan", "updatePlan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow", "review"} {
-		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
-			t.Fatalf("%s.lua still present: %v", old, err)
-		}
-	}
-}
-
 func TestExampleDevflowPlugin(t *testing.T) {
 	m := loadExamples(t, "devFlow")
+	list, err := m.List(m.IDs())
+	require.NoError(t, err)
+	require.That(t, len(list) == 1 && list[0].ID == "devFlow" && list[0].Name == "Dev Flow" && list[0].Description != "" && list[0].DescriptionZh != "", list)
 	require.That(t, slices.Equal(m.Commands(), []string{"devFlow.debug", "devFlow.handoff", "devFlow.review"}), m.Commands())
 	run(t, m, "devFlow.debug", "", Result{Notify: "Usage: /debug <symptom, error message or log>"})
 

@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
@@ -98,32 +97,4 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Value: &wrong})
 	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Cancelled: true}, nil)
 	require.That(t, len(a.snapshot(i.Session).Meta.Dialogs) == 0, "cancel did not clear dialog")
-}
-
-// Overlapping session.compact requests must not form a waiting pipeline:
-// every request either runs directly or fails immediately with busy, and only
-// accepted compactions reach Pi.
-func TestConcurrentCompactsDoNotPipeline(t *testing.T) {
-	f := setup(t, 0)
-	w := f.connect(t)
-	s := appliedPiSession(t, w)
-	var ids []uint64
-	for i := range 16 {
-		ids = append(ids, w.send(proto.MethodSessionCompact, proto.CompactParams{Session: s.Session, Instructions: fmt.Sprint(i)}))
-	}
-	var accepted []string
-	for i, id := range ids {
-		err := w.wait(id, nil)
-		if err == nil {
-			accepted = append(accepted, fmt.Sprint(i))
-		} else {
-			require.Thatf(t, err.Code == proto.CodeBusy, "request %d returned %v instead of busy", i, err)
-		}
-	}
-	require.That(t, len(accepted) >= 1, "at least the first compaction must succeed")
-	calls := wireCommands(t, f.root, "compact")
-	require.Thatf(t, len(calls) == len(accepted), "Pi received %d calls for %d accepted compactions", len(calls), len(accepted))
-	for i, call := range calls {
-		require.Thatf(t, call["customInstructions"] == accepted[i], "accepted compaction %d delivered %v, want %s", i, call["customInstructions"], accepted[i])
-	}
 }

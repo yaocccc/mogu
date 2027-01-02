@@ -63,6 +63,8 @@ def finish(name, code, elapsed):
 
 
 def wait(name):
+    # Reap short-lived gates promptly, then keep the usual interrupt cadence.
+    delay = 0.001
     while name in active:
         if interrupted:
             raise SystemExit(128 + interrupted)
@@ -71,7 +73,8 @@ def wait(name):
                 del active[key]
                 finish(key, child.returncode, time.monotonic() - begin)
         if name in active:
-            time.sleep(0.05)
+            time.sleep(delay)
+            delay = min(delay * 2, 0.05)
 
 
 def run(name, command, cpus=budget, needs=(), **env):

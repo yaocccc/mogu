@@ -34,12 +34,6 @@ func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
 	require.Thatf(t, earlier[0].Text == "a" && earlier[1].ID == "b", "patch wrote through a previous copy's backing array: %+v", earlier)
 }
 
-func TestApplyTruncates(t *testing.T) {
-	s := Snapshot{Items: items("a", "b")}
-	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}))
-	require.Thatf(t, len(s.Items) == 0, "items not truncated: %+v", s.Items)
-}
-
 func TestApplyTruncationReleasesRemovedItems(t *testing.T) {
 	for start := range 2 {
 		payload := new([1 << 16]byte)

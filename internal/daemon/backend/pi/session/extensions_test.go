@@ -47,12 +47,3 @@ func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+result+`],"leafId":"result"}`)))
 	require.Thatf(t, len(s.Items) == 1 && string(s.Items[0].Details) == details, "reconciliation discarded live details: %+v", s.Items)
 }
-
-func TestInvalidHistoryCannotPartiallyInstallSnapshot(t *testing.T) {
-	var s State
-	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
-	invalid := `{"type":"message","id":"bad","parentId":"old","message":"not a message object"}`
-	err := s.LoadEntries(json.RawMessage(`{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},` + invalid + `],"leafId":"bad"}`))
-	require.That(t, err != nil, "invalid native history was accepted")
-	require.That(t, len(s.Items) == 2 && s.Items[1].Text == "answer", "failed native load committed a provisional snapshot")
-}

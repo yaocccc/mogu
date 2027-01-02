@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, startWorker, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject, spawnDaemon, waitForPalette } from './helpers.mjs'
+import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, startWorker, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject, spawnDaemon, waitForPalette, waitForOpenDrawer } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -240,11 +240,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // The phone layout: drawer and full-screen details.
   await page.getByTestId('show-sidebar').click()
   await page.getByTestId('sidebar').waitFor()
-  await page.waitForFunction(() => {
-    const drawer = document.querySelector('aside[aria-hidden="false"]')
-    return drawer && drawer.getBoundingClientRect().left === 0 &&
-      !drawer.getAnimations().some(a => a.playState === 'running')
-  }, undefined, { timeout: 5000 })
+  await waitForOpenDrawer(page)
   shots.push(await shot(page, 'journey-phone-dark-drawer'))
   await page.keyboard.press('Escape')
   await bash.last().getByTestId('tool-view').click()

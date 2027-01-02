@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -97,14 +96,6 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, filepath.Join(state, "tui.json"))
 	m.setNativeSpeed(x, "fast")
 	require.That(t, m.toast.level == levelWarning && m.preferredSpeed(fast) == "fast", m.toast)
-}
-
-func TestWorkingTurnLabel(t *testing.T) {
-	start := time.Now()
-	for i, want := range []string{"1 turn ·", "2 turns ·"} {
-		got := workingText(view.Working{Started: start, Turn: i + 1}, start.Add(time.Second), true)
-		require.That(t, strings.HasPrefix(got, want), got)
-	}
 }
 
 func TestCodexAsyncUIAndStartupTitle(t *testing.T) {

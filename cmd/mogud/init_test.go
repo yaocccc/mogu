@@ -33,7 +33,7 @@ func TestInitDryRun(t *testing.T) {
 		{"Codex only", []daemon.BackendConfig{codex}, []string{"--backend", "codex"}},
 		{"AGY only", []daemon.BackendConfig{agy}, []string{"--backend", "agy"}},
 		{"Pi and Codex", []daemon.BackendConfig{pi, codex}, []string{"--backend", "pi,codex"}},
-		{"all three", []daemon.BackendConfig{pi, codex, agy}, []string{"--backend", "pi,codex,agy"}},
+		{"all three", []daemon.BackendConfig{codex, pi, agy}, []string{"--backend", "codex,pi,agy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "absent")
@@ -48,15 +48,6 @@ func TestInitDryRun(t *testing.T) {
 			initAssertMissing(t, state)
 		})
 	}
-}
-
-func TestInitSelectionOrder(t *testing.T) {
-	var out bytes.Buffer
-	require.NoError(t, runInit([]string{"--dry-run", "--backend", "codex,pi"}, nil, &out, io.Discard))
-	var got daemon.FileConfig
-	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-	require.That(t, len(got.Backends) == 2 &&
-		got.Backends[0].ID == "codex" && got.Backends[1].ID == "pi", got)
 }
 
 func TestInitAdditionalChoices(t *testing.T) {

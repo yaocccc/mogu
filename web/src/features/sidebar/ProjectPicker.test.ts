@@ -1,10 +1,12 @@
-import { mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, expect, it } from 'vitest'
 import { boot, cleanupSidebar } from '../../../tests/sidebar-helpers'
 
 const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+const press = (key: string) => new DOMWrapper(document.activeElement!).trigger('keydown', { key })
 afterEach(cleanupSidebar)
+enableAutoUnmount(afterEach)
 
 it('keeps grouping separate from setup when there are no saved projects', async () => {
   await boot()
@@ -20,7 +22,6 @@ it('keeps grouping separate from setup when there are no saved projects', async 
   await button.trigger('click')
   expect(find('group-menu')?.querySelectorAll('button')).toHaveLength(2)
   expect(find('group-status')?.getAttribute('aria-pressed')).toBe('true')
-  w.unmount()
 })
 
 it('offers only two grouping choices and never changes the draft project', async () => {
@@ -47,13 +48,11 @@ it('offers only two grouping choices and never changes the draft project', async
   expect(document.activeElement).toBe(find('group-project'))
   expect(find('group-project')?.querySelector('svg')).toBeTruthy()
   expect(find('group-status')?.querySelector('svg')).toBeNull()
-  find('group-project')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+  void press('ArrowUp')
   expect(document.activeElement).toBe(find('group-status'))
-  find('group-status')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-  await nextTick()
+  await press('Escape')
   expect(document.activeElement).toBe(button.element)
   expect(find('group-menu')).toBeNull()
-  w.unmount()
 })
 
 it('keeps keyboard project selection and nested actions separate under /project', async () => {
@@ -76,18 +75,14 @@ it('keeps keyboard project selection and nested actions separate under /project'
   openProjectPicker()
   await nextTick()
   await nextTick()
-  const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
   expect(document.activeElement).toBe(find('project-list'))
-  key('Escape')
-  await nextTick()
+  await press('Escape')
   expect(document.activeElement).toBe(button.element)
   openProjectPicker()
   await nextTick()
   await nextTick()
-  key('ArrowDown')
-  key('Enter')
-  await nextTick()
+  void press('ArrowDown')
+  await press('Enter')
   expect(env.workspace.workspace.cwd).toBe('/b')
   expect(find('project-list')).toBeNull()
-  w.unmount()
 })

@@ -1,7 +1,6 @@
 package render
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -136,82 +135,4 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 		r := SidebarRows(sessions, theme, width, 24, ctx)
 		checkRowsWidth(t, r, width)
 	}
-}
-
-func TestSidebarVisualAcceptanceGallery(t *testing.T) {
-	theme := testTheme()
-	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
-
-	dump := func(title string, width int, rows []string) {
-		checkRowsWidth(t, rows, width)
-		var b strings.Builder
-		b.WriteString("\n=== " + title + " ===\n")
-		b.WriteString("┌" + strings.Repeat("─", width) + "┐\n")
-		for _, r := range rows {
-			b.WriteString("│" + ansi.Strip(r) + "│\n")
-		}
-		b.WriteString("└" + strings.Repeat("─", width) + "┘")
-		t.Log(b.String())
-	}
-
-	// 1. Default backend symbols + sessions + recent entries + mixed quota sources + CN/EN alignment.
-	defaultActive := []SessionRow{
-		{Name: "Optimize session loading", Short: "π", Project: "mogu", Status: "working", Age: "2m", Selected: true},
-		{Name: "Fix Web rendering", Short: "⌘", Project: "mogu", Status: "input", Age: "5m"},
-		{Name: "实现 Antigravity 视觉标识", Short: "△", Project: "mogu", Status: "done", Age: "12m"},
-		{Name: "Legacy fallback session", Short: "", Project: "mogu"},
-		{Kind: "heading", Name: "Idle", Expanded: true},
-		{Name: "Unified visual identity review", Short: "π", Age: "15m"},
-		{Name: "中文标题与图标列对齐验证", Short: "⌘", Age: "45m"},
-		{Name: "Fork: check small SVG contrast", Short: "△", Age: "1h"},
-		{Name: "Audit quota fallback precedence", Age: "3h"},
-	}
-	defaultCtx := SidebarContext{
-		Usage: QuotaMeters([]view.QuotaMeter{
-			{Label: "Codex 7d", Short: "⌘", Percent: 0, Tone: "danger"},
-			{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
-			{Label: "Claude", Short: "✳", Percent: 62, Tone: "warning"},
-		}, time.Unix(1000, 0)),
-		Connected:  true,
-		DaemonName: "devbox",
-	}
-	rows1 := SidebarRows(defaultActive, theme, 40, 28, defaultCtx)
-	dump("Default symbols + Active + Recent + Mixed Quota (w=40)", 40, rows1)
-
-	// 2. Configured custom Short values (C1, C2, π, △) + custom quota Shorts.
-	customActive := []SessionRow{
-		{Name: "Refactor daemon", Short: "C1", Project: "mogu", Status: "working", Age: "3m", Selected: true},
-		{Name: "Investigate quota", Short: "C2", Project: "mogu"},
-		{Name: "Update documentation", Short: "π", Project: "mogu", Status: "done"},
-		{Name: "中英文标题混合对齐", Short: "△", Project: "docs", Status: "input"},
-		{Name: "Codex Work 历史会话", Short: "C1", Age: "10m"},
-		{Name: "Codex Home 历史会话", Short: "C2", Age: "2h"},
-		{Name: "Pi 历史会话", Short: "π", Age: "1d"},
-	}
-	customCtx := SidebarContext{
-		Usage: QuotaMeters([]view.QuotaMeter{
-			{Label: "codex-work · Codex 7d", Short: "C1", Percent: 32, Tone: "warning"},
-			{Label: "codex-home · Codex 7d", Short: "C2", Percent: 96},
-			{Label: "Claude and GPT models 7d", Short: "△", Percent: 94},
-		}, time.Unix(1000, 0)),
-		Connected:  true,
-		DaemonName: "devbox",
-	}
-	rows2 := SidebarRows(customActive, theme, 40, 26, customCtx)
-	dump("Custom Shorts (C1/C2/π/△) + Custom Quota (w=40)", 40, rows2)
-
-	// 3. Narrow terminal overflow (w=22 and w=12) + compact quota width sweep.
-	rowsNarrow22 := SidebarRows(customActive[:3], theme, 22, 18, customCtx)
-	dump("Narrow terminal overflow (w=22)", 22, rowsNarrow22)
-	rowsNarrow12 := SidebarRows(defaultActive[:2], theme, 12, 16, defaultCtx)
-	dump("Ultra-narrow terminal keeps Short (w=12)", 12, rowsNarrow12)
-
-	var quotaSweep strings.Builder
-	quotaSweep.WriteString("\n=== Quota Footer Narrow Width Sweep ===\n")
-	for _, w := range []int{32, 24, 19, 12, 8, 6, 4, 3} {
-		out := ansi.Strip(planUsageLine(customCtx.Usage, w, theme))
-		require.Thatf(t, ansi.StringWidth(out) <= w, "w=%d overflow: %q", w, out)
-		quotaSweep.WriteString(fmt.Sprintf("w=%2d: │%s%s│\n", w, out, strings.Repeat(" ", w-ansi.StringWidth(out))))
-	}
-	t.Log(quotaSweep.String())
 }

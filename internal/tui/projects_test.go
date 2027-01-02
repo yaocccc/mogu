@@ -86,7 +86,7 @@ func clickProjectFormButton(t *testing.T, m *Model, label string) {
 
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	m, d := wideFixture(t)
-	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/home/u/alpha", LastUsed: 2}, {Name: "project", Cwd: "/project", LastUsed: 1}})
+	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/home/u/src", LastUsed: 2}, {Name: "project", Cwd: "/project", LastUsed: 1}})
 	d.on(proto.MethodFSDirs, func(f proto.Frame) (any, *proto.Error) {
 		return proto.FSDirsResult{Dir: "/srv", Entries: []string{".hidden", "beta", "bin"}}, nil
 	})
@@ -102,12 +102,12 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	expect(t, d, proto.MethodProjectsList, nil)
 	b := m.pickerBox()
 	require.Thatf(t, m.picker != nil && b.x >= 0 && b.x+b.width <= m.lay.sideW, "dropdown not in the sidebar: %+v", b)
-	mustContain(t, m, "alpha", "~/alpha", "+ 添加项目…")
+	mustContain(t, m, "alpha", "~/src", "+ 添加项目…")
 	// The branch and draft follow the selection; workspace history stays put.
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	var use proto.ProjectRef
 	expect(t, d, proto.MethodProjectsUse, &use)
-	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd)
+	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/src" && m.cur.cwd == "/home/u/src" && m.picker == nil, use, m.opts.Cwd)
 	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList), "selection reloaded workspace history")
 	mustProjectHeading(t, m, "alpha")
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
@@ -229,7 +229,6 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 		m.openProjectForm(&m.selected)
 		checkGeometry(t, m, s[0], s[1])
 	}
-	_ = tea.Quit
 }
 
 // methods returns requests in arrival order after drain has finished.
@@ -401,7 +400,7 @@ func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
 
 	// While busy, clicks and duplicate submits are ignored, dropConnection clears busy,
 	// and double Ctrl+C still lets the user quit.
-	m, d := wideFixture(t)
+	m, _ = wideFixture(t)
 	m.openProjectForm(nil)
 	m.form.name.SetValue("busy-proj")
 	m.form.path.SetValue("/busy")
@@ -428,5 +427,4 @@ func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
 	require.That(t, m.form != nil && !m.form.busy, "dropConnection left project form busy")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.form == nil, "form remained stuck after dropConnection")
-	_ = d
 }

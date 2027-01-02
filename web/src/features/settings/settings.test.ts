@@ -145,7 +145,9 @@ describe('settings commands', () => {
     const names = ext.commands().map((c) => c.name)
     expect(names).toContain('setting')
     expect(ext.findCommand('setting')?.args).toBeUndefined()
-    for (const n of ['theme', 'language', 'width']) expect(names).not.toContain(n)
+    for (const n of ['theme', 'language', 'width', 'thoughts']) expect(names).not.toContain(n)
+    expect(ext.parseCommand('/thoughts')).toBeNull()
+    expect(ext.runCommand('/thoughts off', null)).toBe(false)
   })
 
   it('the width setting saves 760, 900 or 1200', async () => {
@@ -179,18 +181,6 @@ describe('settings commands', () => {
     i18n.language.value = 'zh'
     await flush()
     expect(w.get('[role="tabpanel"] h3').text()).toBe('子会话')
-    w.unmount()
-  })
-
-  it('the theme picker switches to any theme', async () => {
-    const { ui, w } = await dialog()
-    const { THEMES } = await import('@/styles/themes')
-    for (const th of THEMES) {
-      await w.find(`[data-theme-option="${th.id}"]`).trigger('click')
-      expect(ui.ui.theme).toBe(th.id)
-      expect(document.documentElement.dataset.theme).toBe(th.id)
-      expect(document.documentElement.dataset.palette).toBe(th.id)
-    }
     w.unmount()
   })
 })

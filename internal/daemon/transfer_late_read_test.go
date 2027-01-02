@@ -28,7 +28,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 		writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"readback": mode, "lostTurnAck": lost})
 	}
 	configure("pending-flush")
-	src := transferFakes([]string{"source question", "source answer"}, nil, 2)("src")
+	src := transferFakes([]string{"source question", "source answer"}, 2)("src")
 	reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready}, driver.Instance{ID: "src", Kind: "fake", Driver: src, Health: driver.Ready})
 	require.NoError(t, e)
 	cfg.Backends = reg

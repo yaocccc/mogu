@@ -1,6 +1,6 @@
 // Playwright's network hooks see ciphertext. Install JSON fixtures only in
 // the separate sandbox build, leaving the ordinary dist and wire untouched.
-import { EventEmitter, on } from 'node:events'
+import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -49,12 +49,6 @@ export async function observeRPC(page, base, subscribe, init) {
 export function snapshotOrPatchMeta(f) {
   if (f.result?.meta && 'revision' in f.result) return f.result.meta
   if (f.event === 'session.patch') return f.data?.meta
-}
-
-export async function waitForReply(socket, predicate) {
-  for await (const [frame] of on(socket, 'framereceived', { signal: AbortSignal.timeout(15000) })) {
-    if (predicate(frame)) return frame
-  }
 }
 
 // A request may be answered locally (including a deferred answer). A

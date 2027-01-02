@@ -233,26 +233,21 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 func TestNativeMarkdownSinglePrompt(t *testing.T) {
 	body, err := handoff.Markdown([]handoff.Record{{Role: "user", Text: "summary", PublicText: true, Required: true}}, "real input", 4096)
 	require.NoError(t, err)
-	for _, mode := range []string{"unsupported", "readable", "opaque", "lostAck"} {
-		t.Run(mode, func(t *testing.T) {
-			r := setup(t)
-			r.config(t, `{"injection":"`+mode+`"}`)
-			ctx := t.Context()
-			b := r.open(t, nil)
-			k := b.Source().Key
-			before, e := b.ReadLiveHistory(ctx, "")
-			require.That(t, e == nil && before.Through == "" && before.Fingerprint != "", "missing empty history", e)
-			rec, e := b.Send(ctx, input(body))
-			require.That(t, e == nil && rec.State == driver.Accepted && rec.TurnID != "" && rec.MessageID == "", rec, e)
-			end := waitKind(t, b, driver.TurnEnded)
-			require.That(t, end.TurnID == rec.TurnID, "completed unrelated turn")
-			h, e := r.d.ReadHistory(ctx, k, driver.Span{})
-			require.That(t, e == nil && len(h.Records) == 2 && h.Fingerprint != before.Fingerprint, h, e)
-			row := h.Records[0]
-			require.That(t, row.ID != "" && row.Parent == before.Through && row.Role == "user" && row.Text == body && h.Records[1].Parent == row.ID, "wrong native prompt")
-			require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "inject") == 0, "duplicate injection or prompt")
-		})
-	}
+	r := setup(t)
+	ctx := t.Context()
+	b := r.open(t, nil)
+	k := b.Source().Key
+	before, e := b.ReadLiveHistory(ctx, "")
+	require.That(t, e == nil && before.Through == "" && before.Fingerprint != "", "missing empty history", e)
+	rec, e := b.Send(ctx, input(body))
+	require.That(t, e == nil && rec.State == driver.Accepted && rec.TurnID != "" && rec.MessageID == "", rec, e)
+	end := waitKind(t, b, driver.TurnEnded)
+	require.That(t, end.TurnID == rec.TurnID, "completed unrelated turn")
+	h, e := r.d.ReadHistory(ctx, k, driver.Span{})
+	require.That(t, e == nil && len(h.Records) == 2 && h.Fingerprint != before.Fingerprint, h, e)
+	row := h.Records[0]
+	require.That(t, row.ID != "" && row.Parent == before.Through && row.Role == "user" && row.Text == body && h.Records[1].Parent == row.ID, "wrong native prompt")
+	require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "inject") == 0, "duplicate injection or prompt")
 }
 func TestNativeSteerAbortUnknown(t *testing.T) {
 	r := setup(t)

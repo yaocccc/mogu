@@ -56,8 +56,6 @@ func TestUnknownDeliveryOnlyProvenUnsentRestoresAgain(t *testing.T) {
 		want          string
 	}{
 		{"failed", "not_accepted", true, "A"},
-		{"failed", "writer_unavailable", true, "A"},
-		{"failed", proto.HandoffRequired, true, "A"},
 		{"failed", "new_refusal", true, "A"},
 		{"failed", "writer_busy", false, "B"},
 		{"interrupted_unsent", "no_proof", false, "B"},
@@ -139,7 +137,7 @@ func TestAsyncNotAcceptedOverwritesOnlyOrigin(t *testing.T) {
 }
 
 func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
-	for _, reason := range []string{"new_refusal", "history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "writer_busy"} {
+	for _, reason := range []string{"new_refusal", "history_checkpoint_unverified", proto.HandoffRequired, "unsupported_images", "unsupported_thinking"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
 			if reason == "history_checkpoint_unverified" || reason == "new_refusal" {

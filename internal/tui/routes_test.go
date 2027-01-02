@@ -53,16 +53,6 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	require.That(t, m.openFooter(x) != nil && x.footer.loading && m.ensureFooter() == nil, "expected one live catalog refresh")
 }
 
-func TestModelPanelEmptyPreview(t *testing.T) {
-	m, d := modelFixture(t)
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
-	openPanel(t, m)
-	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a route preview")
-	mustContain(t, m, "mogud doctor")
-	mustNotContain(t, m, "正在加载", "pi 登录")
-	noRequest(t, d)
-}
-
 func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	m, d, x := routedFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
@@ -74,6 +64,8 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	mustNotContain(t, m, "mogud doctor")
 	drain(t, m, preview)
 	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a model preview")
+	mustContain(t, m, "mogud doctor")
+	mustNotContain(t, m, "正在加载", "pi 登录")
 	m.update(tea.WindowSizeMsg{Width: 28, Height: 20})
 	mustContain(t, m, "mogud doctor")
 	mustNotContain(t, m, "正在加载")

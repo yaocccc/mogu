@@ -95,21 +95,6 @@ func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
 	require.That(t, SaveMessageStyle("fancy") != nil, "saved an unknown style")
 }
 
-func TestLegacySidebarPreferencesIgnored(t *testing.T) {
-	dir := bookmarkDir(t)
-	file := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(file, []byte(`{"todosPosition":"topRight","hiddenPluginSidebar":["todo.tasks"],"linkClick":"copy"}`), 0600))
-	mode, err := ReadPreferences().LinkClick()
-	require.That(t, err == nil && mode == LinkClickCopy, mode, err)
-	require.NoError(t, SaveLinkClick(LinkClickOpen))
-	var saved struct {
-		TodosPosition       string
-		HiddenPluginSidebar []string
-	}
-	require.NoError(t, readPrefs(&saved))
-	require.That(t, saved.TodosPosition == "topRight" && len(saved.HiddenPluginSidebar) == 1 && saved.HiddenPluginSidebar[0] == "todo.tasks", saved)
-}
-
 func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")

@@ -53,16 +53,3 @@ func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 	_, out = u.Totals()
 	require.Thatf(t, out == 8, "anonymous snapshot counted: %v", out)
 }
-
-func TestToolUsageExampleLiveSnapshots(t *testing.T) {
-	views := workerUsageServer(t).plugins.toolViews()
-	raw := json.RawMessage(`{"kind":"worker-ui","originToolCallId":"original","tasks":[
- {"index":0,"status":"running","usage":{"turns":5,"output":300}},
- {"index":3,"status":"completed","usage":{"turns":2,"lastInput":10},"result":{"execution":{"usage":{"turns":3,"input":100}}}}]}`)
-	tasks := views.Usage("pi", "worker", "continue", raw)
-	require.That(t, len(tasks) == 2, tasks)
-	require.That(t, tasks[0].ID == "original:0" && tasks[0].Turns == 5 && tasks[0].Output == 300, tasks)
-	require.That(t, tasks[1].ID == "original:3" && tasks[1].Turns == 2 && tasks[1].Input == 10, tasks)
-	got := views.Usage("pi", "other", "id", raw)
-	require.That(t, len(got) == 0, got)
-}

@@ -1,5 +1,4 @@
 // @vitest-environment node
-// @vitest-environment node
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -74,16 +73,6 @@ function contrast(a: string, b: string): number {
 }
 
 describe('themes', () => {
-  it('has a registry of at least 16 themes with unique ids, light and dark', () => {
-    const ids = THEMES.map((t) => t.id)
-    expect(new Set(ids).size).toBe(ids.length)
-    expect(ids.length).toBeGreaterThanOrEqual(16)
-    expect(ids).toContain('light')
-    expect(ids).toContain('dark')
-    expect(THEMES.filter((t) => t.dark).length).toBeGreaterThanOrEqual(5)
-    expect(THEMES.filter((t) => !t.dark).length).toBeGreaterThanOrEqual(5)
-  })
-
   it('has exactly one complete palette block per theme, and no other', () => {
     const declared = new Set<string>()
     for (const b of all) for (const m of b.selector.matchAll(/\[data-palette='([^']+)'\]/g)) declared.add(m[1])

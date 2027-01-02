@@ -21,79 +21,32 @@ func defaultBlocksText(blocks []view.DisplayBlock) string {
 	return strings.Join(lines, "\n")
 }
 
-// These shared Pi/Codex tools have no host template: complete records, running
-// or finished, bare or namespaced, keep the generic tool rendering when no
-// plugin declares them. A plugin declaration still applies like any other tool.
+// These tools use generic cards unless a plugin opts in. Host registrations
+// are keyed by driver and tool, not by the contents of a result.
 func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
-	tools := []struct {
-		name, args, details, text string
-	}{
-		{"ask_question", `{"questions":[{"label":"语言","question":"Languages?","options":["Go","TS"],"multiSelect":true}]}`,
-			`{"questions":[{"question":"Languages?","answer":["TS"],"customAnswers":[]}]}`, "User selected TS"},
-		{"web_search", `{"queries":["中文搜索"]}`,
-			`{"queries":["中文搜索"],"queryCount":1,"successfulQueries":1,"totalResults":5,"searchId":"search-42","truncated":false}`, "PROVIDER_TEXT"},
-		{"fetch_content", `{"url":"https://example.test"}`,
-			`{"urls":["https://example.test"],"title":"Page","successful":1,"mode":"readable","responseId":"fetch-9","status":200}`, "page"},
-		{"get_search_content", `{"responseId":"stored-1","findText":["中文"]}`,
-			`{"url":"https://example.test","offset":0,"nextOffset":null,"returnedChars":50,"matches":[{"offset":3}]}`, "excerpt"},
-		{"source_check", `{"claim":"Claim text"}`,
-			`{"responseId":"research-1","artifact":{"claims":[{"claim":"Claim text","status":"unclear"}],"sources":[{"url":"https://example.test"}]}}`, "guidance"},
-		{"web_enable", `{"tools":["web_search"]}`, `{"enabled":["web_search"]}`, "Enabled: web_search."},
-		{"obs_recall", `{"id":"obs_abc","offset":0}`,
-			`{"id":"obs_abc","offset":0,"nextOffset":9,"bytes":9,"lines":3,"eof":true}`, "[obs_recall id=obs_abc offset=0]\n中文😀"},
-	}
-	for _, tc := range tools {
-		plugin := compile(t, "custom", `{"driver":["pi","codex"],"tool":"`+tc.name+`","card":{"title":"Custom"}}`)
-		for _, driver := range []string{"pi", "codex"} {
-			for _, name := range []string{tc.name, "functions." + tc.name} {
-				for _, running := range []bool{true, false} {
-					for _, summary := range []bool{false, true} {
-						item := view.Item{Role: "tool", ToolName: name, Running: running, HasResult: !running, ToolSummary: summary,
-							Arguments: json.RawMessage(tc.args), Details: json.RawMessage(tc.details), Text: tc.text}
-						for _, r := range []*toolview.Registry{toolview.Defaults(), toolview.WithDefaults()} {
-							if r.Has(driver, name) || r.Display(driver, item) != nil {
-								t.Fatalf("%s %s running=%v summary=%v matched a default display", driver, name, running, summary)
-							}
-						}
-						if string(item.Arguments) != tc.args || string(item.Details) != tc.details || item.Text != tc.text {
-							t.Fatalf("%s %s: raw tool record changed: %+v", driver, name, item)
-						}
-						d := toolview.WithDefaults(plugin).Display(driver, item)
-						if d == nil || d.Plugin != "custom" || fixtureText(d.Title) != "Custom" || len(d.Detail) != 0 || !d.GenericDetail {
-							t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
-						}
-					}
-				}
+	defaults, empty := toolview.Defaults(), toolview.WithDefaults()
+	custom := toolview.WithDefaults(compile(t, "custom", `{"driver":["pi","codex"],"tool":"web_search","card":{"title":"Custom"}}`))
+	for _, driver := range []string{"pi", "codex"} {
+		for _, name := range []string{
+			"update_plan", "ask_question", "web_search", "fetch_content",
+			"get_search_content", "source_check", "web_enable", "obs_recall",
+		} {
+			if defaults.Has(driver, name) || empty.Has(driver, "functions."+name) {
+				t.Fatalf("%s %s matched a host template", driver, name)
 			}
 		}
-	}
-}
 
-// update_plan has no host template: cards and details use the generic tool
-// rendering from the unchanged arguments, output and details. A plugin
-// declaration still overrides it like any other tool.
-func TestToolDefaultsPlanIsGeneric(t *testing.T) {
-	const args = `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`
-	const details = `{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
-	const text = "<example-plan task_status=\"active\">{}</example-plan>\nAdvice retained"
-	plugin := compile(t, "steps", `{"driver":["pi","codex"],"tool":"update_plan","card":{"title":"Steps"}}`)
-	for _, driver := range []string{"pi", "codex"} {
-		for _, name := range []string{"update_plan", "functions.update_plan"} {
-			for _, summary := range []bool{false, true} {
-				item := view.Item{Role: "tool", ToolName: name, HasResult: true, ToolSummary: summary,
-					Arguments: json.RawMessage(args), Details: json.RawMessage(details), Text: text}
-				for _, r := range []*toolview.Registry{toolview.Defaults(), toolview.WithDefaults()} {
-					if r.Has(driver, name) || r.Display(driver, item) != nil {
-						t.Fatalf("%s %s matched a default display", driver, name)
-					}
-				}
-				if string(item.Arguments) != args || string(item.Details) != details || item.Text != text {
-					t.Fatalf("raw tool record changed: %+v", item)
-				}
-				d := toolview.WithDefaults(plugin).Display(driver, item)
-				if d == nil || d.Plugin != "steps" || fixtureText(d.Title) != "Steps" || len(d.Detail) != 0 || !d.GenericDetail {
-					t.Fatalf("%s %s summary=%v plugin override: %+v", driver, name, summary, d)
-				}
+		for _, item := range []view.Item{
+			{Role: "tool", ToolName: "web_search", Running: true},
+			{Role: "tool", ToolName: "functions.web_search", HasResult: true, Text: "result", Details: json.RawMessage(`{"totalResults":5}`)},
+			{Role: "tool", ToolName: "web_search", HasResult: true, ToolSummary: true},
+		} {
+			if defaults.Display(driver, item) != nil || empty.Display(driver, item) != nil {
+				t.Fatalf("%s: unexpected default card for %+v", driver, item)
+			}
+			d := custom.Display(driver, item)
+			if d == nil || d.Plugin != "custom" || fixtureText(d.Title) != "Custom" || len(d.Detail) != 0 || !d.GenericDetail {
+				t.Fatalf("%s %s plugin override: %+v", driver, item.ToolName, d)
 			}
 		}
 	}

@@ -1,7 +1,7 @@
 // Smoke test of the minimal loop: connect, send, stream, abort, reload.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterLayout, browserFixture, closeSettings, env, pairedInto, send, sendSettled, shot, sidebarAction, startDraft, waitBeforeDeadline } from './helpers.mjs'
+import { afterLayout, browserFixture, closeSettings, env, pairedInto, send, sendSettled, shot, sidebarAction, startDraft, waitBeforeDeadline, waitForOpenDrawer } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -96,7 +96,7 @@ test('phone layout', async () => {
   const draft = await shot(page, 'smoke-mobile-draft')
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
   await page.getByTestId('new-session').waitFor()
-  await page.waitForTimeout(300)
+  await waitForOpenDrawer(page)
   const drawer = await shot(page, 'smoke-mobile-drawer')
   assert.deepEqual(errors, [])
   console.log('screenshots', draft, drawer)
@@ -159,8 +159,6 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   // Nothing to confirm: no Cancel or Done, the × only closes.
-  assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
-  assert.equal(await dialog.getByTestId('settings-done').count(), 0)
   assert.equal(await dialog.getByRole('button', { name: /^(Cancel|Done|取消|完成)$/ }).count(), 0)
   await closeSettings(page)
 

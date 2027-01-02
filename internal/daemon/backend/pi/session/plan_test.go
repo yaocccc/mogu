@@ -23,9 +23,8 @@ func TestPlanToolIsOrdinaryTranscriptData(t *testing.T) {
 	require.That(t, len(live.Items) == 0, "nested tool result leaked into the parent transcript")
 	live.Apply(json.RawMessage(`{"type":"message_end","message":` + result + `}`))
 	require.NoError(t, restored.LoadEntries(json.RawMessage(history)))
-	for _, s := range []*State{&live, &restored} {
-		require.Thatf(t, len(s.Items) == 1 && s.MessageCount == 1 && reflect.DeepEqual(s.Items, restored.Items), "custom entry changed native transcript: %+v", s.Items)
-		item := s.Items[0]
-		require.Thatf(t, item.Role == "tool" && item.ToolName == "update_plan" && item.Text == "updated" && string(item.Details) == details, "tool result lost: %+v", item)
-	}
+	require.That(t, live.MessageCount == 1 && restored.MessageCount == 1, live.MessageCount, restored.MessageCount)
+	require.Thatf(t, len(live.Items) == 1 && reflect.DeepEqual(live.Items, restored.Items), "live: %+v, restored: %+v", live.Items, restored.Items)
+	item := live.Items[0]
+	require.Thatf(t, item.Role == "tool" && item.ToolName == "update_plan" && item.Text == "updated" && string(item.Details) == details, "tool result lost: %+v", item)
 }

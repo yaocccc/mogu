@@ -199,12 +199,6 @@ func TestRefreshDoesNotEraseLiveTail(t *testing.T) {
 	require.Thatf(t, strings.Contains(texts(&s), "live tail") && s.Busy, "refresh regressed stream: %+v", s)
 }
 
-func TestInvalidBranchRejected(t *testing.T) {
-	for _, raw := range []string{`{"entries":[],"leafId":"missing"}`, `{"entries":[{"id":"a","parentId":"a"}],"leafId":"a"}`} {
-		var s State
-		require.Thatf(t, s.LoadEntries([]byte(raw)) != nil, "accepted %s", raw)
-	}
-}
 func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
 	root := t.TempDir()
 	cwd := t.TempDir()

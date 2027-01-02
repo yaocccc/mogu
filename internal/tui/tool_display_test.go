@@ -36,17 +36,6 @@ func TestToolDisplayInspectorAndRaw(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func taskDetailFixture() view.Item {
-	item := resolvedItem()
-
-	item.Display.Blocks[0].Rows[0].Blocks = []view.DisplayBlock{
-		{Kind: "line", Text: "implement"},
-		{Kind: "line", Text: "Turns: 3"},
-		{Kind: "list", Rows: []view.DisplayRow{{Spans: []view.PluginSpan{{Text: "TASK_DONE"}}}}},
-	}
-	return item
-}
-
 func TestToolDisplayNestedTaskSublines(t *testing.T) {
 	item := resolvedItem()
 	row := &item.Display.Blocks[0].Rows[0]

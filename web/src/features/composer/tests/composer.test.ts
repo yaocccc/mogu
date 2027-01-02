@@ -799,14 +799,16 @@ describe('completion', () => {
   it('lists client commands and the session’s Pi commands with their source', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h6', { ...routed, actions: { commands: true, compact: true, compactInstructions: true } })
-    env.ext.registerCommand({ name: 'project', description: () => 'Projects', run: () => {} })
     const w = mountComposer(env, tab)
     await env.reply(Methods.SessionModels, catalog)
     await type(w, '/')
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'skill:review', description: 'Review code', source: 'skill' }] })
     await flush()
     const labels = () => w.findAll('[data-testid="completion"] [role="option"]').map((o) => o.attributes('data-label'))
-    expect(labels()).toEqual(expect.arrayContaining(['/new', '/model', '/compact', '/abort', '/project', '/skill:review']))
+    expect(labels()).toEqual(expect.arrayContaining([
+      '/new', '/model', '/compact', '/abort', '/project', '/resume', '/name', '/delete', '/skill:review',
+    ]))
+    expect(env.ext.findCommand('sidebar')).toBeUndefined()
     // The model panel (/model) sets thinking level and speed; no shortcut commands.
     for (const gone of ['/close', '/thinking', '/fast', '/ultrafast', '/thoughts']) expect(labels()).not.toContain(gone)
     expect(w.get('[data-label="/skill:review"]').text()).toContain('skill')

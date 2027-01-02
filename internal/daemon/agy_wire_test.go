@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1259,6 +1260,15 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	require.That(t, initCount == 2 && newCount == 1 && resumeCount == 1 && promptCount == 8 && declineCount == 1 && cancelCount == 1, initCount, newCount, resumeCount, promptCount, declineCount, cancelCount)
 }
 
+//go:embed testdata/agy_images.py
+var agyImageSeed string
+
+func seedAgyImages(t testing.TB, profile, root, cwd string, turns, imgBytes int) {
+	t.Helper()
+	out, err := exec.Command("python3", "-c", agyImageSeed, profile, root, cwd, fmt.Sprint(turns), fmt.Sprint(imgBytes)).CombinedOutput()
+	require.Thatf(t, err == nil, "seed failed: %v: %s", err, out)
+}
+
 func TestAgyWireDeferredHistoricalImagesNoStarvation(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")
@@ -1273,59 +1283,7 @@ func TestAgyWireDeferredHistoricalImagesNoStarvation(t *testing.T) {
 	if os.Getenv("MOGU_STRESS") == "1" {
 		imgBytes = 4 << 20
 	}
-	seedScript := `
-import json, os, sqlite3, sys, urllib.parse
-root, cwd, turns, img_bytes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-conv_id = "conv-wire-images"
-os.makedirs(os.path.join(root, "conversations"), exist_ok=True)
-up_dir = os.path.join(root, "brain", conv_id, ".user_uploaded")
-os.makedirs(up_dir, exist_ok=True)
-def varint(v):
-    out = bytearray()
-    while True:
-        b = v & 0x7f
-        v >>= 7
-        if v: out.append(b | 0x80)
-        else: out.append(b); return bytes(out)
-def pb_bytes(n, d): return varint((n << 3) | 2) + varint(len(d)) + d
-def pb_str(n, s): return pb_bytes(n, s.encode("utf-8"))
-conn = sqlite3.connect(os.path.join(root, "conversations", conv_id + ".db"))
-conn.executescript("""
-    CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, cascade_id text, trajectory_type integer, source integer);
-    CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob);
-    CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob, error_details blob);
-""")
-conn.execute("INSERT INTO trajectory_meta VALUES ('t1', ?, 4, 17)", (conv_id,))
-uri = "file://" + urllib.parse.quote(cwd)
-conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (pb_bytes(1, pb_str(1, uri)),))
-idx = 0
-for turn in range(turns):
-    size = img_bytes if turn in (0, turns-1) else 4 << 20
-    raw = b"\x89PNG\r\n\x1a\n" + bytes([turn % 251]) * (size - 8)
-    fpath = os.path.join(up_dir, f"img_{turn:02d}.png")
-    with open(fpath, "wb") as f:
-        f.write(raw)
-    body = pb_str(2, f"turn-{turn}") + pb_bytes(9, pb_str(1, "image/png") + pb_str(5, fpath) + pb_str(25, fpath))
-    conn.execute("INSERT INTO steps VALUES (?, 14, 3, ?, NULL)", (idx, pb_bytes(19, body)))
-    idx += 1
-    conn.execute("INSERT INTO steps VALUES (?, 15, 3, ?, NULL)", (idx, pb_bytes(20, pb_str(1, f"reply-{turn}"))))
-    idx += 1
-conn.commit()
-conn.close()
-sconn = sqlite3.connect(os.path.join(root, "conversation_summaries.db"))
-sconn.executescript("""
-    CREATE TABLE conversation_summaries (
-        conversation_id text PRIMARY KEY, title text, preview text, step_count integer,
-        last_modified_time integer, workspace_uris text, source text,
-        parent_conversation_id text, not_fully_idle integer, app_data_dir text, raw_summary blob
-    );
-""")
-sconn.execute("INSERT INTO conversation_summaries VALUES (?, 'Large Images', '', ?, 1700000000000, ?, '17', '', 0, 'antigravity-cli', NULL)", (conv_id, idx, json.dumps([uri])))
-sconn.commit()
-sconn.close()
-`
-	out, err := exec.Command("python3", "-c", seedScript, root, cwd, fmt.Sprint(turns), fmt.Sprint(imgBytes)).CombinedOutput()
-	require.That(t, err == nil, err, string(out))
+	seedAgyImages(t, "wire", root, cwd, turns, imgBytes)
 
 	f, _ := startAgyFixture(t, stateDir, root, cwd)
 	c := f.connect(t)

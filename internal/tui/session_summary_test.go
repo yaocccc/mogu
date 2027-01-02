@@ -411,16 +411,6 @@ func TestSessionSummaryMixedCards(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSessionSummaryChildren(t *testing.T) {
-	m, d := modelFixture(t)
-	focusLive(t, m, d, "owner")
-	child := proto.SessionSummary{LogicalID: "worker", DelegatedBy: "owner", Title: "Review", LastDispatch: "completed"}
-	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{child}, Total: 1}, nil))
-	drain(t, m, m.openSummary())
-	mustContain(t, m, "子任务 1", "Review", "已完成")
-	taskRequest(t, d, "owner")
-}
-
 func TestSessionSummaryTaskNavigation(t *testing.T) {
 	for _, mouse := range []bool{false, true} {
 		m, d := modelFixture(t)

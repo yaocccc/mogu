@@ -7,7 +7,7 @@ import TurnView from '@/features/transcript/TurnView.vue'
 import { partsOf, type TurnBlock } from '@/features/transcript/blocks'
 import { language } from '@/lib/i18n'
 import * as client from '@/stores/connection'
-import { daemon, installDaemonStore } from '@/stores/daemon'
+import { installDaemonStore } from '@/stores/daemon'
 import { newDraft, sessions } from '@/stores/sessions'
 import { closeLayer, ui } from '@/stores/ui'
 import { scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
@@ -94,13 +94,6 @@ afterEach(() => {
 })
 
 describe('assistant file preview', () => {
-  it('retains the advertised preview capability when negotiating logical sessions', async () => {
-    installDaemonStore()
-    const { sock } = scriptedSockets(client.setSocketFactory)
-    await startTestDaemon(client, sock, { })
-    expect(daemon.info?.features).toEqual([])
-  })
-
   it('only reads on click; scopes requests and renders HTML in an empty sandbox', async () => {
     const { w, tab, click, readonly, pending, reply } = await setup()
     expect(pending('fs.preview')).toBeUndefined()

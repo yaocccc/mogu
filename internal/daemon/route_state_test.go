@@ -8,17 +8,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestProjectionTracksDirectSubmission(t *testing.T) {
-	h := &handle{logicalID: "l", availability: "available"}
-	j := &routeInput{op: catalog.Operation{State: "registered"}}
-	h.routes.sending = j
-	require.That(t, h.routePresentation() == "preparing" && h.routes.sending == j)
-	j.op.State = "send_attempting"
-	require.That(t, h.routePresentation() == "dispatching" && h.routes.sending == j)
-	h.routes.sending = nil
-	require.That(t, h.routePresentation() == "")
-}
-
 func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
 	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
@@ -32,7 +21,6 @@ func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
 
 	h.logicalID = "new"
 	_ = h.meta()
-	_ = h.snapshot
 	h.ops.Wait()
 	require.That(t, h.routes.presentation == before && len(h.jobs) == 0, "projection scheduled or changed evidence", h.routes.presentation)
 

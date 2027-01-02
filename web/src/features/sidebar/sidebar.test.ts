@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { Methods } from '@/protocol/types'
 import { flush, info, snapshot } from '../../../tests/helpers'
 import { sum, live, boot, mountSidebar, cleanupSidebar } from '../../../tests/sidebar-helpers'
-import { GAUGE_WIDTH, barFillPercent, visibleBars } from './history'
+import { GAUGE_WIDTH, barFillPercent } from './history'
 
 afterEach(cleanupSidebar)
 
@@ -475,7 +475,6 @@ describe('Sidebar component', () => {
     // Live work joins ACTIVE in the background, without a separate "Open" group.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
     expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['In progress', 'Idle'])
-    expect(w.findAll('[data-testid="active-row"]').map(r => r.attributes('data-state'))).toEqual(['working', 'waiting', 'working'])
     // RECENTS is paged: its heading shows no count.
     expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
 
@@ -497,9 +496,9 @@ describe('Sidebar component', () => {
     expect(selected.attributes('title')).toBe('/s/root.jsonl')
     expect(selected.attributes('data-active')).toBe('true')
     expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('false')
-    // The New session draft is not a row; nothing can be opened or closed.
-    expect(w.findAll('[data-testid="pinned-row"]')).toHaveLength(0)
-    expect(w.findAll('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"]')).toHaveLength(0)
+    // The New session draft is not a row, and the selected session is not duplicated in a tab strip.
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(active.length + merged.length)
+    expect(w.findAll('[aria-current="page"]')).toHaveLength(1)
     expect(w.text()).not.toMatch(/\btabs?\b|标签/i)
 
     // sessions.changed reloads once, debounced.
@@ -697,7 +696,7 @@ describe('Sidebar component', () => {
     for (const s of saved) {
       env.sessions.openSession(s)
       await nextTick()
-      expect.soft(w.find('[data-testid="active-close"]').exists()).toBe(false)
+      expect.soft(w.get('[data-testid="history"]').findAll('button:not(.mg-sidebar-entry, [data-testid="history-more"])')).toHaveLength(0)
     }
     expect(entries().map(e => e.text().match(/Visit \d/)?.[0])).toEqual(['Visit 0', 'Visit 1', 'Visit 2', 'Visit 3', 'Visit 4', 'Visit 7'])
     env.sessions.newDraft()
@@ -824,8 +823,7 @@ describe('Sidebar component', () => {
     expect(elsewhere.get('[data-testid="active-title"]').classes()).not.toContain('font-semibold')
     expect(w.findAll('.mg-sidebar-entry')).toHaveLength(2)
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
-    expect(w.find('[data-testid="active-close"]').exists()).toBe(false)
-    expect(elsewhere.find('[data-testid="history-more"]').exists()).toBe(true)
+    expect(elsewhere.findAll('button').map(b => b.attributes('data-testid'))).toEqual(['active-entry', 'history-more'])
     expect(env.sock().methods()).not.toContain(Methods.SessionUnsubscribe)
     expect(env.sock().methods()).not.toContain(Methods.SessionClose)
     expect(env.sessions.activeTab.value!.session).toBe('h2')
@@ -910,19 +908,31 @@ describe('Sidebar component', () => {
     try {
       env.sock().event('usage.footerChanged', { footer: {
         title: 'QUOTA',
-        meters: [{ label: 'First', percent: 24.6 }, { label: 'Second', percent: 60 }, { label: 'Third', percent: 70 }],
+        meters: [
+          { label: 'First', short: '1st', percent: 24.6 },
+          { label: 'Second', short: '2nd', percent: 60 },
+          { label: 'Third', short: '3rd', percent: 70 },
+        ],
         details: [{ label: 'Cost', value: '<b>', spans: [{ text: '<b>', code: true, tone: 'success' }] }],
       } })
       await nextTick()
       const root = w.get('[data-testid="quota-footer"]')
       const trigger = w.get<HTMLButtonElement>('button')
-      expect(root.get('[data-testid="quota-meter-value"]').text()).toBe('25%')
+      // The full count selects the stacked layout even when only one meter fits.
+      const meters = root.findAll('[data-testid="quota-meter"]')
+      expect(meters).toHaveLength(1)
+      expect(meters[0].attributes('data-style')).toBe('gauge')
+      expect(meters[0].classes()).toContain('flex-col')
+      expect(meters[0].attributes('style')).toContain(`min-width: ${GAUGE_WIDTH}px`)
+      expect(meters[0].get('[data-testid="quota-meter-value"]').text()).toBe('25%')
       expect(root.get('[data-testid="quota-meter-more"]').text()).toBe('+2')
+      expect(trigger.text().replace(/\s+/g, '')).toBe('25%+2')
       await root.trigger('mouseenter')
       await vi.advanceTimersByTimeAsync(199)
       expect(detail()).toBeNull()
       await vi.advanceTimersByTimeAsync(1)
       expect(detail()!.querySelectorAll('.bg-meter-track')).toHaveLength(3)
+      for (const label of ['First', 'Second', 'Third']) expect(detail()!.textContent).toContain(label)
       expect(detail()!.querySelector('code.text-success')!.textContent).toBe('<b>')
       expect(detail()!.querySelector('b')).toBeNull()
       await root.trigger('mouseleave')
@@ -1025,23 +1035,6 @@ describe('Sidebar component', () => {
     expect(barFillPercent(Number.NaN)).toBe(0)
   })
 
-  it('keeps composer rows free of todos extension views', async () => {
-    const env = await boot()
-    const ExtensionStrip = (await import('@/features/notices/ExtensionStrip.vue')).default
-    const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
-    const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
-    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, []))
-    const strip = mount(ExtensionStrip, { props: { tab } })
-    expect(strip.text()).toBe('')
-
-    tab.snapshot = snapshot('a', 2, [], {
-      extensions: [{ key: 'tasks', renderer: 'todos', revision: 1, data: { steps } }],
-    })
-    await nextTick()
-    expect(strip.text()).toBe('')
-    strip.unmount()
-  })
-
   it('reconnects and disconnects cleanly for quota footer state', async () => {
     const env = await boot([], { quotaFooter: { title: 'QUOTA', meters: [{ label: 'Initial', percent: 80 }] } })
     const QuotaFooter = (await import('./QuotaFooter.vue')).default
@@ -1129,23 +1122,7 @@ describe('Sidebar history loading', () => {
 })
 
 describe('sidebar footer', () => {
-  it('fits inline (<3) and stacked (3+) footer quota items beside the daemon name and folds overflow into +N', () => {
-    expect(visibleBars(0, 288)).toBe(0)
-    expect(visibleBars(1, 211)).toBe(1) // inline: 1 item fits narrow sidebar
-    expect(visibleBars(2, 211)).toBe(2) // inline: 2 items fit 220px sidebar
-    expect(visibleBars(2, 288)).toBe(2) // inline: 2 items fit 288px sidebar
-    expect(visibleBars(2, 100)).toBe(0) // ultra-narrow: only "+2"
-    expect(visibleBars(3, 211)).toBe(3) // 220px sidebar fits 3 stacked items
-    expect(visibleBars(4, 211)).toBe(2) // narrow sidebar folds to 2 + "+2"
-    expect(visibleBars(3, 240)).toBe(3) // 320px phone drawer fits 3 items
-    expect(visibleBars(5, 288)).toBe(5) // 288px sidebar fits 5 items
-    expect(visibleBars(8, 288)).toBe(4) // 4 items plus "+4"
-    expect(visibleBars(8, 279)).toBe(3) // default 288px sidebar (279px inner footer) shows 3 items plus "+5" to keep daemon name legible
-    expect(visibleBars(8, 411)).toBe(8) // wide sidebar shows all 8 items
-    expect(visibleBars(4, 100)).toBe(0) // only "+4"
-  })
-
-  it('uses horizontal inline layout for <3 meters and stacked layout for 3+ meters with +N overflow', async () => {
+  it('shows two meters inline', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
     const QuotaFooter = (await import('./QuotaFooter.vue')).default
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, quotaFooter: { title: 'QUOTA', meters: [
@@ -1160,38 +1137,5 @@ describe('sidebar footer', () => {
     expect(pair.every((el) => el.classes().includes('flex-row'))).toBe(true)
     expect(pair.map((el) => el.find('[data-testid="quota-meter-value"]').text())).toEqual(['62%', '12%'])
     w.unmount()
-
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, quotaFooter: { title: 'QUOTA', meters: [
-      { label: 'Codex', short: 'Cx', percent: 50 },
-      { label: 'Claude', short: 'Cl', percent: 40 },
-      { label: 'Opus', short: 'Op', percent: 30 },
-    ] } }
-    const w2 = mount(QuotaFooter, { attachTo: document.body, props: { max: 1 } })
-    await nextTick()
-    const items = w2.findAll('[data-testid="quota-meter"]')
-    expect(items).toHaveLength(1)
-    expect(items[0].attributes('data-style')).toBe('gauge')
-    expect(items[0].classes()).toContain('flex-col')
-    expect(items[0].attributes('style')).toContain(`min-width: ${GAUGE_WIDTH}px`)
-    expect(items[0].find('[data-testid="quota-meter-value"]').text()).toBe('50%')
-    expect(w2.find('[data-testid="quota-meter-more"]').text()).toBe('+2')
-    expect(w2.find('button').text().replace(/\s+/g, '')).toBe('50%+2')
-    await w2.find('button').trigger('click')
-    await nextTick()
-    const detail = document.querySelector('[data-testid="quota-footer-detail"]')!
-    for (const l of ['Codex', 'Claude', 'Opus']) expect(detail.textContent).toContain(l)
-    w2.unmount()
-  })
-})
-
-describe('commands', () => {
-  it('registers project, resume, name and delete', async () => {
-    vi.resetModules()
-    const ext = await import('@/ext')
-    const { installFeatures } = await import('@/features')
-    installFeatures()
-    const names = ext.commands().map((c) => c.name)
-    for (const n of ['project', 'resume', 'name', 'delete']) expect(names).toContain(n)
-    expect(names).not.toContain('sidebar')
   })
 })

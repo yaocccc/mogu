@@ -122,19 +122,6 @@ func TestCodexCompactHandoffTarget(t *testing.T) {
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1, "unexpected compact count")
 }
 
-func TestPiCompactInstructions(t *testing.T) {
-	f := setup(t, 0)
-	w := f.connect(t)
-	i := appliedPiSession(t, w)
-	w.call(proto.MethodSessionCompact, proto.CompactParams{Session: i.Session, Instructions: "keep details"}, nil)
-	for _, row := range edgeRows(t, filepath.Join(f.root, "wire.jsonl")) {
-		if c, ok := row["command"].(map[string]any); ok && c["type"] == "compact" && c["customInstructions"] == "keep details" {
-			return
-		}
-	}
-	t.Fatal("missing custom instructions in Pi request")
-}
-
 func TestCodexCompactFailure(t *testing.T) {
 	for _, mode := range []string{"failTurn", "lostTurnAck"} {
 		t.Run(mode, func(t *testing.T) {

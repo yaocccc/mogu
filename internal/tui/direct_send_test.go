@@ -228,7 +228,7 @@ func TestDirectEnterAndRemovedBindings(t *testing.T) {
 	for _, name := range []string{"app.message.steer", "app.message.cancelPending"} {
 		require.That(t, len(m.opts.Keys.Keys(name)) == 0, name)
 	}
-	for _, name := range []string{"operation", "resume-next", "recover-input", "ack-operation", "cancel-next"} {
+	for _, name := range []string{"operation", "resume-next", "recover-input", "ack-operation", "cancel-next", "close"} {
 		_, ok := findBuiltin(name)
 		require.That(t, !ok, "obsolete command", name)
 	}

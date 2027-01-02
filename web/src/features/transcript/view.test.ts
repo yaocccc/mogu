@@ -2,7 +2,7 @@
 // jsdom: Markdown goes through DOMPurify (see tests/markdown.test.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
 import type { ToolCardProps, Unregister } from '@/ext'
 import { overrideToolCard } from '@/features/tools/resolve'
@@ -27,22 +27,19 @@ const Stub = defineComponent({
 })
 
 let undo: Unregister[] = []
-let wrapper: VueWrapper | undefined
 beforeEach(() => {
   language.value = 'en'
   undo.push(overrideToolCard('*', { card: Stub }))
 })
 afterEach(() => {
-  wrapper?.unmount()
-  wrapper = undefined
   undo.forEach((u) => u())
   undo = []
   ui.layers.splice(0)
 })
+enableAutoUnmount(afterEach)
 
 function view(items: Item[], readonly = true) {
-  wrapper = mount(TranscriptView, { props: { items, readonly, session: '' }, attachTo: document.body })
-  return wrapper
+  return mount(TranscriptView, { props: { items, readonly, session: '' }, attachTo: document.body })
 }
 
 const XSS = '<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1)) <a href="javascript:alert(2)">y</a>'
@@ -150,15 +147,6 @@ describe('TranscriptView', () => {
     expect(md.querySelector('pre .hljs-keyword')?.textContent).toBe('const')
   })
 
-  it('adds a Copy button to code blocks', async () => {
-    const w = view([{ id: 'a/0', role: 'assistant', text: '```\nline one\n```' }])
-    await nextTick()
-    await nextTick()
-    const pre = w.get('pre')
-    expect(pre.get('[data-testid="code-copy"]').element.textContent).toBe('Copy')
-    expect(pre.get('code').element.textContent).toBe('line one\n')
-  })
-
   it('copies only the source, including indentation, blank lines and the final newline', async () => {
     const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue(undefined)
     const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
@@ -166,6 +154,7 @@ describe('TranscriptView', () => {
     await nextTick()
     const pre = w.get('pre')
     expect(pre.get('[data-code-bar] span').text()).toBe('python')
+    expect(pre.get('code').element.textContent).toBe(source)
     const button = pre.get('button[data-testid="code-copy"]')
     expect(button.text()).toBe('Copy')
     await button.trigger('click')
@@ -272,7 +261,11 @@ describe('TranscriptView', () => {
       expect(w.text()).not.toContain('Thinking')
       const groups = w.findAll('[data-testid="tool-group"]')
       expect(groups.map((g) => g.attributes('data-count'))).toEqual(['2'])
-      expect(groups[0].text()).toContain('2 calls')
+      const toggle = groups[0].get('[data-testid="tool-group-toggle"]')
+      expect(toggle.text()).toContain('2 calls')
+      language.value = 'zh'
+      await nextTick()
+      expect(toggle.text()).toContain('2 次调用')
       // A turn with nothing visible left takes no room.
       const only = view([{ id: 'u/1', role: 'user', text: 'hi' }, { id: 'a/9', role: 'assistant', thinking: 'only thinking', running: true }])
       expect(only.find('[data-role="assistant"]').exists()).toBe(false)
@@ -290,7 +283,7 @@ describe('TranscriptView', () => {
       { id: 'answer', role: 'assistant', text: 'done' },
     ]).blocks[0] as TurnBlock
     const runStats = reactive(new Map([['tool', '2s']]))
-    wrapper = mount(TurnView, { props: { block, tab: null, session: 's', readonly: false, runStats } })
+    const wrapper = mount(TurnView, { props: { block, tab: null, session: 's', readonly: false, runStats } })
     expect(wrapper.get('[data-testid="turn-stats"]').text()).toBe('2s')
     runStats.set('answer', '3s')
     await nextTick()
@@ -356,16 +349,6 @@ describe('TranscriptView', () => {
     expect(w.find('[data-role="custom"] b').exists()).toBe(false)
   })
 
-  it('follows the language', async () => {
-    const w = view([
-      { id: 'tool:a', role: 'tool', toolName: 'read', messageIndex: 2, hasResult: true },
-      { id: 'tool:b', role: 'tool', toolName: 'read', messageIndex: 2, hasResult: true },
-    ])
-    language.value = 'zh'
-    await nextTick()
-    expect(w.find('[data-testid="tool-group-toggle"]').text()).toContain('2 次调用')
-  })
-
   it('passes the exact absolute item index of its last text reply to MessageActions', () => {
     const block = buildBlocks([
       { id: 't0', role: 'thinking', text: 'plan' },
@@ -378,7 +361,7 @@ describe('TranscriptView', () => {
       props: ['item', 'index'],
       setup: props => () => h('div', { 'data-testid': 'actions-stub', 'data-id': props.item.id, 'data-index': String(props.index) }),
     })
-    wrapper = mount(TurnView, {
+    const wrapper = mount(TurnView, {
       props: { block, tab: null, session: 's', readonly: true },
       global: { stubs: { TurnPart: true, MessageActions: ActionsStub } },
     })
@@ -393,17 +376,13 @@ describe('TranscriptView', () => {
     const sysB = mount(SystemView, { props: { block: sysBlock, scope: 'sess-b\0' } })
     const thinking = mount(ThinkingBlock, { props: { part: { kind: 'thinking', key: 'th', index: 0, text: dirty, running: false }, scope: 'san:' } })
     const other = mount(OtherView, { props: { block: { kind: 'other', key: 'o', index: 0, item: { id: 'o1', role: '\x1b[32mcustom', text: dirty } } } })
-    try {
-      await sysA.get('[data-testid="summary-toggle"]').trigger('click')
-      expect(sysA.find('[data-testid="summary-text"]').exists()).toBe(true)
-      expect(sysB.find('[data-testid="summary-text"]').exists()).toBe(false)
-      await thinking.get('[data-testid="thinking-toggle"]').trigger('click')
-      expect(thinking.get('[data-testid="thinking-text"]').text()).toBe('redbidi')
-      expect(other.text()).toContain('custom')
-      expect(other.text()).toContain('redbidi')
-      expect(other.text()).not.toMatch(/[\x1b\u202e]/)
-    } finally {
-      for (const w of [sysA, sysB, thinking, other]) w.unmount()
-    }
+    await sysA.get('[data-testid="summary-toggle"]').trigger('click')
+    expect(sysA.find('[data-testid="summary-text"]').exists()).toBe(true)
+    expect(sysB.find('[data-testid="summary-text"]').exists()).toBe(false)
+    await thinking.get('[data-testid="thinking-toggle"]').trigger('click')
+    expect(thinking.get('[data-testid="thinking-text"]').text()).toBe('redbidi')
+    expect(other.text()).toContain('custom')
+    expect(other.text()).toContain('redbidi')
+    expect(other.text()).not.toMatch(/[\x1b\u202e]/)
   })
 })

@@ -9,7 +9,7 @@
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll, waitForPalette } from './helpers.mjs'
+import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll, waitForPalette, waitForOpenDrawer } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -73,7 +73,6 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
     },
   }))
   await sendSettled(page, 'hi shell')
-  await page.getByTestId('stop').waitFor({ state: 'hidden' })
   // The phone sidebar stays mounted while hidden. Match by file, not recency.
   const current = page.locator('[data-testid="active-entry"][aria-current="page"][title$=".jsonl"]')
   const file = await current.getAttribute('title')
@@ -339,7 +338,7 @@ test('top bar: sidebar toggle, project name, session menu, connection status', a
   shots.push(await shot(page, 'shell-header-phone'))
   await header.getByTestId('show-sidebar').click()
   await page.getByTestId('sidebar').waitFor()
-  await page.waitForTimeout(350)
+  await waitForOpenDrawer(page)
   shots.push(await shot(page, 'shell-phone-drawer'))
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))

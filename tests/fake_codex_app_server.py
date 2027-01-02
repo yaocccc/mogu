@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline Codex 0.153.2 JSONL peer. Never spawns tools or performs network IO."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import re
 import sys
 import time
 import threading
-import uuid
 
 # Refuse to persist even fixture data in a personal home or real worktree.
 ROOT = next((d for d in Path.home().resolve(strict=True).parents
@@ -79,10 +77,12 @@ def count(action, thread=None, turn=None, **settings):
 
 
 def uid():
+    import uuid
     return str(uuid.uuid4())
 
 
 def path(tid):
+    import uuid
     if str(uuid.UUID(tid)) != tid:
         raise ValueError()
     p = DB / (tid + '.json')
@@ -132,6 +132,7 @@ def apply_readback(out, turns, mode):
         out = dict(out, sessionId='6c55d92b-c8a9-4e17-8000-0123456789ac')
     if not turns or not out['turns']:
         return out
+    import copy
     out = copy.deepcopy(out)
     turn = out['turns'][0]
     if mode == 'held-flush':
@@ -508,6 +509,9 @@ def handle(frame):
         count('experimentalInitialize')
     if m == 'thread/start' and p.get('ephemeral'):
         count('ephemeralStart')
+    if m == 'thread/inject_items':
+        count('inject')
+        return reject(i, -32601)
     if m == 'thread/name/set':
         count(m)
         return reject(i, -32601)
@@ -742,28 +746,6 @@ def handle(frame):
         return ack(i, **page(rows, p))
     if tid not in loaded:
         return reject(i)
-    if m == 'thread/inject_items':
-        if conf.get('injection', 'unsupported') == 'unsupported':
-            return reject(i, -32601)
-        # ACK is always empty. Only the explicit 'readable' variant models
-        # a server exposing an appended injection in a subsequent native read.
-        if conf.get('injection') == 'readable':
-            items = []
-            for raw in p['items']:
-                if raw.get('type') != 'message' or raw.get('role') != 'user':
-                    return reject(i)
-                parts = raw['content']
-                if not parts or any(x.get('type') != 'input_text' or not isinstance(x.get('text'), str) for x in parts):
-                    return reject(i)
-                items.append(dict(id=uid(), type='userMessage', content=[dict(type='text', text=x['text']) for x in parts]))
-            t['turns'].append(dict(id=uid(), items=items, itemsView='full', status='completed'))
-        else:
-            t.setdefault('_injected', []).extend(p['items'])
-        save(t)
-        count('inject', tid)
-        if conf.get('injection') == 'lostAck':
-            os._exit(42)
-        return ack(i)
     if m == 'thread/compact/start' and t['status']['type'] == 'idle':
         if set(p) != {'threadId'} or conf.get('rejectCompact'):
             return reject(i)

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Deterministic pi JSONL fixture. No imports/calls to pi, models or tools."""
-import base64
 import fcntl
 import json
 import os
@@ -9,8 +8,6 @@ import re
 import sys
 import threading
 import time
-import uuid
-import zlib
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
@@ -168,6 +165,7 @@ else:
     # The runner owns ROOT and Pi reserves the --session path. A writer
     # still starting on cancellation must never recreate a deleted sandbox.
     if os.getenv('MOGU_TEST_EMPTY_SESSION') == '1':
+        import uuid
         SESSION_ID = str(uuid.uuid4())
     persist({'type': 'session', 'version': 3, 'id': SESSION_ID, 'cwd': os.getcwd(),
              'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})
@@ -417,6 +415,9 @@ def stop_started():
 
 
 def resized_user(command):
+    import base64
+    import zlib
+
     # The browser sends a solid black canvas. Encode its resized grayscale PNG
     # without an image library; the native projection supplies the image marker.
     def chunk(kind, payload):

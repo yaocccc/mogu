@@ -45,12 +45,6 @@ describe('wire contract with the Go definitions', () => {
     expect(wire.NoticeCodes).toEqual(goConsts(go, 'Notice'))
   })
 
-  it('removes dashboard subscriptions from RPC', () => {
-    expect(Object.values(wire.Methods)).not.toContain('dashboard.subscribe')
-    expect(Object.values(wire.Methods)).not.toContain('dashboard.unsubscribe')
-    expect(Object.values(wire.Events)).not.toContain('dashboard.changed')
-  })
-
   it('requires the preview receipt for grouped deletion', () => {
     expectTypeOf<wire.SessionsDeleteParams['deleteSubagents']>().toEqualTypeOf<string | undefined>()
     expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()

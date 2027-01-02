@@ -51,9 +51,9 @@ func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {
 	return callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, v)
 }
 
-func transferFakes(history []string, gauge *drivertest.WriterGauge, buffer int) func(string) *captureRouteFake {
+func transferFakes(history []string, buffer int) func(string) *captureRouteFake {
 	return func(id string) *captureRouteFake {
-		d := drivertest.New(drivertest.Config{Namespace: id, PublicHistory: history, Gauge: gauge, Models: []driver.Model{{Provider: "p", ID: id}}})
+		d := drivertest.New(drivertest.Config{Namespace: id, PublicHistory: history, Models: []driver.Model{{Provider: "p", ID: id}}})
 		return &captureRouteFake{d, make(chan driver.Binding, buffer)}
 	}
 }

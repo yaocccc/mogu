@@ -70,12 +70,12 @@ func TestWriteTailFold(t *testing.T) {
 }
 
 func TestChangeGridLayouts(t *testing.T) {
-	item := visualItem("edit", map[string]any{"path": "file.ts"}, map[string]any{"diff": "@@ -10,2 +10,3 @@\n-old value\n+new value\n+extra value\n context"}, "done")
+	item := visualItem("edit", map[string]any{"path": "file.ts"}, map[string]any{"diff": "@@ -10,2 +10,3 @@\n-before\n+after\n+extra value\n context"}, "done")
 	wide := strings.Join(toolDetailRows(item, testTheme(), 100), "\n")
-	mustContainVisual(t, wide, "split", "old", "new", "10 │ old value", "10 │ new value", "11 │ extra value", "12 │ context")
+	mustContainVisual(t, wide, "split", "old", "new", "10 │ before", "10 │ after", "11 │ extra value", "12 │ context")
 	require.That(t, strings.Contains(wide, paint("▌ 10", testTheme().Error)) && strings.Contains(wide, paint("▌ 10", testTheme().Success)), "missing change rail colors")
 	narrow := strings.Join(toolDetailRows(item, testTheme(), 40), "\n")
-	mustContainVisual(t, narrow, "unified", "10 │ old value", "10 │ new value")
+	mustContainVisual(t, narrow, "unified", "10 │ before", "10 │ after")
 	for _, width := range []int{1, 2, 4, 8, 20, 71, 72, 100} {
 		checkWidth(t, strings.Join(toolDetailRows(item, testTheme(), width), "\n"), width)
 	}

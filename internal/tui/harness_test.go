@@ -369,5 +369,3 @@ func checkGeometry(t *testing.T, m *Model, w, h int) {
 		}
 	}
 }
-
-var _ = fmt.Sprint

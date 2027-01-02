@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import TranscriptView from '@/features/transcript/TranscriptView.vue'
 import type { Item } from '@/protocol/types'
 
-it.each(['', '*Some earlier messages were omitted or shortened.*\n\n'])('shows the handoff as ordinary first input, including any omission notice: %s', notice => {
+it('shows the handoff as ordinary first input, including the omission notice', () => {
   const text = `# Conversation Handoff
 
 You are continuing a conversation from another coding agent.
@@ -13,7 +13,9 @@ Focus on the latest user request.
 
 ## Previous Conversation
 
-${notice}### User
+*Some earlier messages were omitted or shortened.*
+
+### User
 
 Previous task
 
