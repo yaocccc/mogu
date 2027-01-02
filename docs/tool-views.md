@@ -2,40 +2,35 @@
 
 ## 简体中文
 
-[English](#english) · [文档](../README.md#文档) · [Lua 插件](plugins.md)
+[English](#english) · [文档](../README.md#文档) · [Lua 插件](plugins.md) · [启用 Worker](#启用-pi-worker) · [注册视图](#注册视图) · [表达式](#路径条件与值) · [排障](#限制与排障)
 
-声明式工具视图为**已有工具调用**提供摘要卡片、按需详情页和运行中用量统计，不安装工具、不执行命令，也不改写对话；原生详情（**查看 ↗**）始终独立可用。
+视图为**已有工具调用**添加卡片、详情与用量，不安装工具、不执行命令、不改对话。原生详情始终可用：[查看 ↗](guide.md#工具结果与视图)。
 
-Lua 仅在 `onLoad` 构造纯数据表，后台服务（`mogud`）一次校验并冻结后，实时更新与冷读历史全在 Go 侧求值，**不再回调 Lua**，也不把原始工具数据传给插件。未协商视图的客户端收不到 `display`（含 `@host`）并按原生渲染（见[工具结果与视图](guide.md#工具结果与视图)、[协议](protocol.md#声明式工具视图)、[架构设计](architecture.md#插件工具视图与-worker)）。
+`mogud` 在 `onLoad` 校验并冻结 Lua 数据表。实时更新和历史均由 Go 求值，不回调 Lua，也不向插件传原始工具数据。未协商视图时不发 `display`（含 `@host`），客户端按原生渲染。[协议](protocol.md#声明式工具视图) · [架构](architecture.md#插件工具视图与-worker)
 
 ### Worker 与内置模板
 
-Mogu 仅内置原生 Codex 协作（`codex:worker`）模板；Pi Worker 需按需启用示例插件 [`worker.lua`](../examples/plugins/worker.lua)（Mogu 绝不自动安装或启用）：
-
 | 工具 / 键 | 来源 | 说明 |
 | --- | --- | --- |
-| 原生 Codex 协作（`codex:worker`） | 内置 `@host`（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | 无需插件。展示摘要卡片（≤6 任务、状态徽章、完成数）与内置 `task` 详情页；不含用量投影或单独记录。 |
-| Pi Worker（`pi:worker`） | [`worker.lua`](../examples/plugins/worker.lua)（按需启用） | 提供批次卡片、按需 `task` 详情页与实时用量统计。未启用时显示为通用卡片，且不计入运行中统计。 |
-| 其他工具 | 客户端原生 / 可选插件 | 编辑、diff、图片与终端输出用原生专门视图；其余工具（含 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall`、`update_plan`）用通用卡片与详情。 |
+| Codex 协作 `codex:worker` | 唯一内置 [`@host` 模板](../internal/daemon/backend/tooldefs/codex/card-collab.json) | 摘要最多 6 个任务、状态和完成数，附 `task` 详情。无用量投影或单独记录 |
+| Pi Worker `pi:worker` | 可选 [`worker.lua`](../examples/plugins/worker.lua) | 批次卡片、`task` 详情和实时用量。未启用时显示通用卡片，不计任务用量 |
+| 其他工具 | 客户端原生或插件 | 编辑、diff、图片、终端输出有专门视图；其余默认用通用卡片和详情 |
 
-Codemode 嵌套调用仍按普通嵌套调用展示 `worker` 与原始参数，不受 `worker.lua` 影响。
+Codemode 嵌套调用仍显示 `worker` 和原始参数。
 
 #### 启用 Pi Worker
 
-1. **安装并启用。** 审阅 [`worker.lua`](../examples/plugins/worker.lua)，按[安装并启用](plugins.md#安装并启用)复制（首行改 `id=worker`）并开启 **Worker**（仅添加视图，不给 Pi 安装 Worker 工具）。
-2. **验证。** 插件详情列出 `pi:worker`；声明均以 `details.kind == "worker-ui"` 匹配（快照字段由 Pi 扩展定义）。
+1. 审阅并[安装插件](plugins.md#安装并启用)（`id=worker`），打开 **Worker**。此操作不会给 Pi 安装工具。
+2. 在插件详情核对 `pi:worker`。视图匹配 Pi 扩展快照中的 `details.kind == "worker-ui"`。
+3. 关闭插件可恢复通用卡片并停止统计。只关视图和用量：在 `plugins/config.json` 设 `{"worker":{"toolViews":false}}` 并 `/reload`。
 
-启用后提供三项能力：
+**批次卡片**默认展开，按 `.mode` 计数，续接快照加 `Collected ` 前缀。原调用显示 `details.controlErrors`。最多 12 行：状态、标题、活动预览、预设、轮次、最新输入 ↑ `.usage.lastInput`、累计输出 ↓ 和耗时（优先保存的结束或快照时间）。
 
-- **批次卡片。** 默认展开，按 `.mode` 统计任务数（续接快照带 `Collected ` 前缀），在原调用显示 `details.controlErrors`，列出最多 12 个任务（含状态标记、标题、最后活动预览、预设、轮次、最新输入 `↑` `.usage.lastInput`、累计输出 `↓` 与耗时；计时优先使用保存的结束或快照时间）。
-- **任务详情页（`task`）。** 点击行按保存的 `.index` 打开只读 Inspector（不依赖 `details.tasks` 下标），展示目标、状态、模型、思考级别、用量、可折叠上下文与约束、活动统计、最近 5 条活动（按 `.id` 本地展开）与白名单报告字段。读取的是保存快照而非实时记录；后台回执不更新旧卡片。
-- **用量统计。** 独立将实时快照计入运行中统计。
-
-**关闭与回退。** 在设置中关闭 **Worker** 可彻底移除；若需保留插件但关闭其视图与用量，在 `plugins/config.json` 设 `{"worker":{"toolViews":false}}` 并 `/reload`。两种方式均恢复通用卡片并停止任务用量统计。
+**点击任务**按保存的 `.index` 而非 `details.tasks` 下标打开只读 `task`。显示目标、状态、模型、思考、用量、可折叠上下文与约束、活动统计、最近 5 条活动（按 `.id` 展开）及允许的报告字段。后台回执不改旧卡片；实时用量独立统计。
 
 ### 注册视图
 
-以下面向插件开发者。在 `onLoad` 中调用下列声明接口（每次传入一张纯数据表）：
+在 `onLoad` 调用，每次传一张纯数据表：
 
 | 接口 | 用途 |
 | --- | --- |
@@ -43,7 +38,7 @@ Codemode 嵌套调用仍按普通嵌套调用展示 `worker` 与原始参数，�
 | `mogu.tools.usage` | 从 Pi 快照提取[运行中统计](#用量投影)，不依赖卡片展示。 |
 | `mogu.summary.register`（`source`） | 只读[会话摘要来源](#优先级与摘要来源)，直接对最近一次匹配调用求值。 |
 
-将以下示例保存为 `<状态目录>/plugins/audit.lua`（面向 Pi 工具 `audit`，要求 `details.kind == "audit"` 且含 `details.jobs`；无用量数据时可省去 `mogu.tools.usage`）：
+例：保存为 `<状态目录>/plugins/audit.lua`。匹配 Pi 的 `audit` 工具，要求 `details.kind == "audit"` 和 `details.jobs`。无用量数据时省略 `mogu.tools.usage`。
 
 ```lua
 return {
@@ -92,23 +87,32 @@ return {
 }
 ```
 
-- **契约与数据结构。** 返回表必填 `id`（与文件名一致）和 `description`。两接口仅限 `onLoad` 调用且无返回值；对象用字符串键，数组从 `1` 连续编号，禁止函数、循环引用、空表和混合键；局部表可复用，注册后修改无效。
-- **驱动与工具名。** 每份声明指定非空不重复的 `driver`（`"pi"`、`"codex"`、`"agy"`，按工具项自身驱动匹配，不看下一轮选模）、`tool` 和可选 `when`。`tool` 匹配最后一点后的区分大小写后缀（`acme.review` 匹配 `review`），须符合 `[A-Za-z0-9_-]{1,128}`；仅 Codex 支持精确 MCP 地址 `server/tool`（两段均须合法且不截断）。
+- 返回表须有与文件名一致的 `id` 和 `description`。两种 `mogu.tools` 接口无返回值。对象用字符串键，数组从 `1` 连续编号。禁止函数、循环引用、空表和混合键。表可复用，注册后修改无效。
+- 声明指定 `driver`（`"pi"`、`"codex"`、`"agy"` 的非空无重复列表）、`tool` 和可选 `when`。按工具项驱动匹配，不看下轮模型。`tool` 匹配最后一点后的区分大小写后缀（`acme.review` → `review`），须符合 `[A-Za-z0-9_-]{1,128}`。仅 Codex 支持精确 `server/tool`，两段均须合法且不截断。
 
 ### 优先级与摘要来源
 
-- **限额与竞争。** 单插件在 `register` 与 `usage` 合计最多 16 份声明；同插件同类（`card` 或 `usage`）重复 `driver:tool` 即报错（即使 `when` 不同）。跨插件按类别与 `driver:tool` 键独立由**插件 ID 字典序最小者**胜出，且**先选提供者再判 `when`**（不命中不回退）。卡片与用量可来自不同插件；卡片不授予历史读取权限。
-- **覆盖与禁用。** `@host`（`codex:worker`）为保留内置模板；任何已启用插件声明 `codex:worker` 卡片即整体替换内置模板（`when` 未命中也不回退；diff 与图片仍原生渲染）。设置页列出全部声明键（含被遮蔽项）；通过 `"toolViews": false` + [重载](plugins.md#重载)或停用插件可让出该键。
-- **声明式摘要来源。** `mogu.summary.register` 可传 `source` 替代 Lua `render`（如 `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`，可选顶层 `when`）。摘要来源占独立 8 项限额，不参与 `driver:tool` 竞争，受 `"toolViews": false` 禁用（Lua `render` 不受影响）。
-- **摘要来源求值。** 宿主仅扫描**最近 8,192 项**中最新一次匹配调用；缺失、不满足 `when`、空块或超 **8 KiB** 时省略且不查更早调用。`source.card` 仅限只读 `blocks`（禁按钮、点击、可折叠分区/行与行键），`elapsed` 仅限行作用域。
+1. 每插件 `register` 和 `usage` 合计最多 16 项。同类 `card` 或 `usage` 不得重复 `driver:tool`，即使 `when` 不同。
+2. 跨插件按类别和键分别选择 ID 字典序最小者。**先选提供者再判 `when`，不命中不回退。** 插件声明 `codex:worker` 卡片就覆盖 `@host`。卡片不授予历史权限，diff 和图片仍用原生视图。
+3. 设置显示全部键，包括被遮蔽项。停用插件或设 `"toolViews": false` 并[重载](plugins.md#重载)即可让出。
+
+`mogu.summary.register` 可用 `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }` 代替 Lua `render`，可选顶层 `when`。
+
+- `source` 独立限 8 项，不竞争 `driver:tool`。`"toolViews": false` 禁用 `source`，不影响 `render`。
+- 只查最近 8,192 项中最新匹配调用。缺失、条件不符、空块或超过 8 KiB 就省略，不再前查。`source.card` 仅限只读 `blocks`；禁按钮、点击、折叠分区或行、行键。`elapsed` 只允许在行内使用。
 
 ### 卡片与命名视图
 
-`mogu.tools.register` 必填 `card`（`title`、`badge`、`blocks` 任意组合；顶层 `expanded = true` 建议初始展开）；初始只求值摘要卡片，长详情放入标识符命名的 `views`（每项必填 `title` 与 `blocks`）。
+`mogu.tools.register` 必填 `card`（`title`、`badge`、`blocks` 可组合）。顶层 `expanded = true` 建议初始展开。先求值卡片，点击才加载 `views` 中具名详情（标识符命名，必填 `title` 和 `blocks`）。
 
-- **卡片链接。** 整次调用用 `button`（列表外，唯一稳定 `key` 与 `on.click.view`，`label` 与 `on.click.label` 互为默认）打开无 `each`/`key` 的视图；单行跳转仅限第一层列表，须使列表 `each` 和相对 `row.key` 与目标视图 `each`/`key` 完全一致，并设 `row.on.click.view` 与 `row.on.click.label`（视图在行作用域求值）。两者均可放进 `section`；标签须为非空白字面串（≤256 字节）。不支持嵌套操作、命令、Lua 回调或视图间跳转。
-- **稳定的 `row.key`。** 必须用数据源稳定 ID，不用数组下标。可为非负整数或无控制字符的非空白字符串（≤128 字节）；保持类型稳定（`7` 与 `"7"` 算重复，改类型会使旧目标失效）。查重覆盖**整个源数组**（含过滤/省略行）。缺失、无效或重复的键仍可读但无点击目标；无键活动行可在本地展开，不跨快照继承折叠状态。
-- **点击鉴权与重连。** 点击时 `mogud` 复查订阅、当前绑定、历史权限与父项，重算卡片确认目标仍可见后**仅求值所选视图**（不启动写者）。重排不改身份；更新或重连后按会话、插件、父项与键从当前卡片解析，绝不按行号猜测。
+| 跳转 | 要求 |
+| --- | --- |
+| 整次调用 | 列表外 `button`，唯一稳定 `key` 和 `on.click.view`。`label` 与 `on.click.label` 互为默认。目标无 `each` 或 `key` |
+| 单行 | 仅第一层列表。`each` 与相对 `row.key` 须与目标 `each` 和 `key` 一致。设置 `row.on.click.view`、`row.on.click.label`。按行求值 |
+
+- 两种跳转均可放进 `section`。标签为非空白字面串，≤256 字节。不支持嵌套操作、命令、Lua 回调或视图间跳转。
+- `row.key` 用稳定 ID 而非数组下标：非负整数或无控制符的非空白字符串（≤128 字节）。全数组查重，含过滤和省略行。`7` 与 `"7"` 算重复，改类型使旧目标失效。无效或重复键仍可读但不可跳转。无键活动行可展开，不跨快照保留折叠状态。
+- 点击时服务复查订阅、绑定、历史权限与父项。重算卡片确认目标可见后只求值所选视图，不启动写者。更新或重连按会话、插件、父项和键定位，不按行号。
 
 ### 路径、条件与值
 
@@ -149,10 +153,10 @@ return {
 
 ### 用量投影
 
-`mogu.tools.usage` 映射**快照而非增量**，须用 `driver = { "pi" }`，路径与条件仅引用 `details` 或其行。即使无人打开卡片也会更新运行中统计，既不订阅套餐额度也不影响原生 Codex 统计。
+`mogu.tools.usage` 只读 Pi **快照，不累加增量**。须用 `driver = { "pi" }`，路径和条件只引用 `details` 或其行。无需打开卡片，不订阅套餐额度，不影响 Codex。
 
-- **任务标识。** 必填 `each`、`index`、`live`，可选 `batch`（单路径或有序数组）。任务键由工具名、首个非空 `batch` 字符串（否则取工具调用 ID）与非负整数编号组成（两者皆缺不统计；ID 须安全 ≤4,096 字节；缺编号默认 `0`，无效编号跳过）。
-- **`live` 计数器。** 必填 `input`、`output`、`turns` 路径（非负整数，缺失/无效按 `0`）：取最新 `input`（可减）与最高累计 `output`，忽略轮数倒退的快照；观察器在运行重置时选定声明。超出下方投影预算时整批舍弃。
+- 必填 `each`、`index`、`live`。键由工具名、批次 ID 和编号组成。可选 `batch`（路径或有序数组）取首个非空字符串，否则用调用 ID。两者皆缺则不计，ID 须安全且 ≤4,096 字节。编号为非负整数，缺失取 `0`，无效则跳过。
+- `live` 必填 `input`、`output`、`turns` 路径（非负整数，缺失或无效取 `0`）。取最新输入和最高累计输出，忽略轮数倒退的快照。运行重置时选定声明，超预算整批舍弃。
 
 ### 限制与排障
 
@@ -177,40 +181,35 @@ return {
 ## English
 
 <a id="declarative-tool-views-and-worker"></a>
-[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Lua plugins](plugins.md#english)
+[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Lua plugins](plugins.md#english) · [Enable Worker](#pi-worker-setup) · [Register views](#registering-views) · [Expressions](#paths-conditions-and-values) · [Troubleshooting](#limits-and-troubleshooting)
 
-Declarative tool views add summary cards, on-demand detail pages, and working usage totals for **existing tool calls** without installing tools, running commands, or altering conversations; native details (**View ↗**) always stay available separately.
+Views add cards, details, and usage to **existing tool calls**. They don't install tools, run commands, or change conversations. Native details stay available via [View ↗](guide.md#tool-results-and-views).
 
-Lua builds plain data tables only during `onLoad`; the background service (`mogud`) validates and freezes them once, then evaluates live updates and cold history in Go **without running Lua** or passing raw tool data to the plugin. Clients that do not negotiate declarative tool views receive no `display` payload (not even `@host`) and render natively (see [Tool results and views](guide.md#tool-results-and-views), [Protocol](protocol.md#declarative-tool-views), and [Architecture](architecture.md#plugins-tool-views-and-worker)).
+`mogud` validates and freezes Lua tables at `onLoad`. Go evaluates live updates and history without calling Lua or passing raw tool data to plugins. Clients that don't negotiate views get no `display` (including `@host`) and render natively. [Protocol](protocol.md#declarative-tool-views) · [Architecture](architecture.md#plugins-tool-views-and-worker)
 
 ### Worker and built-in templates
 
-Mogu ships only one built-in template: native Codex collaboration (`codex:worker`). Pi Worker uses the opt-in [`worker.lua`](../examples/plugins/worker.lua) example (Mogu never installs or enables it automatically):
-
 | Tool / key | Source | Details |
 | --- | --- | --- |
-| Native Codex collaboration (`codex:worker`) | Built-in `@host` ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)) | No plugin needed. Summary card (≤6 tasks, status badges, completion count) and built-in `task` Inspector page; no usage projection or separate recordings. |
-| Pi Worker (`pi:worker`) | [`worker.lua`](../examples/plugins/worker.lua) (opt-in) | Batch card, on-demand `task` Inspector page, and live usage accounting. Renders as a generic card without task usage when disabled. |
-| All other tools | Native client / optional plugin | Dedicated native views for edits, diffs, images, and shell output; generic cards/details for everything else (`ask_question`, `web_search`, `fetch_content`, `get_search_content`, `source_check`, `web_enable`, `obs_recall`, `update_plan`). |
+| Codex collaboration `codex:worker` | The only built-in [`@host` template](../internal/daemon/backend/tooldefs/codex/card-collab.json) | Up to 6 tasks, status badges, completion count, and `task` details. No usage projection or separate recordings |
+| Pi Worker `pi:worker` | Optional [`worker.lua`](../examples/plugins/worker.lua) | Batch card, `task` details, and live usage. Without it: generic card, no task usage |
+| Other tools | Native client or plugins | Dedicated views for edits, diffs, images, and terminal output. Others default to generic cards and details |
 
-Codemode nested calls continue to display `worker` with original arguments, unaffected by `worker.lua`.
+Nested Codemode calls still show `worker` and original arguments.
 
 #### Pi Worker setup
 
-1. **Install and enable.** Review [`worker.lua`](../examples/plugins/worker.lua), copy it per [Install and enable](plugins.md#install-and-enable) (using `id=worker`), and enable **Worker** (adds views only, not the Pi Worker tool itself).
-2. **Verify.** Confirm `pi:worker` appears in plugin details; all declarations guard on `details.kind == "worker-ui"` (snapshot fields are defined by the Pi extension).
+1. Review and [install](plugins.md#install-and-enable) the plugin (`id=worker`). Enable **Worker**. This doesn't install the Pi tool.
+2. Check for `pi:worker` in plugin details. Views match `details.kind == "worker-ui"` in the Pi extension's snapshot.
+3. Disable the plugin for generic cards without usage. To suppress views and usage only, set `{"worker":{"toolViews":false}}` in `plugins/config.json` and `/reload`.
 
-Once enabled, `worker.lua` provides:
+**Batch cards** start expanded, count tasks by `.mode`, and prefix continuation snapshots with `Collected `. The original call shows `details.controlErrors`. Up to 12 rows show status, title, last activity, preset, turns, latest input ↑ `.usage.lastInput`, cumulative output ↓, and elapsed time (prefer saved finish or snapshot time).
 
-- **Batch card.** Starts expanded, counts tasks by `.mode` (`Collected ` prefix for continuation snapshots), shows `details.controlErrors` on the original call, and lists up to 12 tasks (status marker, title, last activity preview, preset, turns, latest input `↑` `.usage.lastInput`, cumulative output `↓`, and elapsed time preferring saved finish or snapshot timestamps).
-- **Task Inspector (`task`).** Clicking a row opens a read-only Inspector addressed by saved `.index` (never its `details.tasks` array index), displaying objective, status, model, thinking level, usage, collapsible context and constraints, activity counts, last 5 activities (locally expandable via `.id`), and allowlisted report fields. Reads the saved snapshot, not a live recording; background receipts do not update earlier cards.
-- **Usage accounting.** Independently maps live snapshots into working totals.
-
-**Disable or suppress.** Turn off **Worker** in Settings to remove it completely, or set `{"worker":{"toolViews":false}}` in `plugins/config.json` and `/reload` to drop its views and usage while keeping the plugin loaded. Either way, Pi `worker` falls back to the generic card without task usage.
+**Click a task** to open the read-only `task` view by saved `.index`, not its `details.tasks` array position. It shows objective, status, model, thinking, usage, collapsible context and constraints, activity counts, last 5 activities (expand by `.id`), and allowlisted report fields. Background receipts don't update old cards. Live usage is independent.
 
 ### Registering views
 
-The sections below are for plugin developers. Call these APIs during `onLoad` (one plain data table per call):
+Call in `onLoad` with one plain data table per call:
 
 | API | Purpose |
 | --- | --- |
@@ -218,7 +217,7 @@ The sections below are for plugin developers. Call these APIs during `onLoad` (o
 | `mogu.tools.usage` | [Working totals](#usage-projection) projected from Pi snapshots, independent of display. |
 | `mogu.summary.register` (`source`) | Read-only [session summary source](#priority-and-summary-sources) evaluated from the latest matching call. |
 
-Save this example as `<state-dir>/plugins/audit.lua` (targets Pi tool `audit` with `details.kind == "audit"` and `details.jobs`; omit `mogu.tools.usage` when no usage data exists):
+Example: save as `<state-dir>/plugins/audit.lua` for a Pi `audit` tool with `details.kind == "audit"` and `details.jobs`. Omit `mogu.tools.usage` if there's no usage data.
 
 ```lua
 return {
@@ -267,23 +266,32 @@ return {
 }
 ```
 
-- **Contract and data shape.** Return a table with `id` (matching file stem) and `description`. Both APIs run only in `onLoad` and return nothing; use string keys for objects and dense 1-based arrays, avoiding functions, cycles, empty tables, and mixed keys. Local tables may be reused; post-registration edits have no effect.
-- **Driver and tool matching.** Each declaration sets a nonempty array of distinct `driver` values (`"pi"`, `"codex"`, `"agy"`; matched on the item's own driver, not the next turn's model), `tool`, and optional `when`. `tool` matches the case-sensitive suffix after the last dot (`acme.review` matches `review`), matching `[A-Za-z0-9_-]{1,128}`; only Codex accepts an exact MCP address `server/tool` (both segments valid, neither stripped).
+- Return a table with `id` matching the filename stem and a `description`. Both `mogu.tools` APIs return nothing. Use string object keys and dense 1-based arrays. No functions, cycles, empty tables, or mixed keys. Reuse tables freely; edits after registration have no effect.
+- Declare `driver` (a nonempty list of distinct `"pi"`, `"codex"`, `"agy"` values), `tool`, and optional `when`. Match the item's own driver, not the next model. Match `tool` by case-sensitive suffix after the final dot (`acme.review` → `review`), using `[A-Za-z0-9_-]{1,128}`. Only Codex supports exact `server/tool` with two valid, untruncated parts.
 
 ### Priority and summary sources
 
-- **Limits and precedence.** Each plugin allows at most 16 declarations across `register` and `usage`; duplicate `driver:tool` keys of the same kind (`card` or `usage`) fail even with different `when` guards. Across plugins, the **lexically smallest plugin ID** wins per kind and `driver:tool` key **before** checking `when` (no fallback on false `when`). Card and usage may come from different plugins; a card never grants history access.
-- **Overrides and suppression.** `@host` (`codex:worker`) is reserved; any enabled plugin declaring a `codex:worker` card replaces the entire built-in template (even if `when` fails; diffs and images stay native). Settings list all declared keys (including shadowed ones); `"toolViews": false` + [reload](plugins.md#reload) or disabling the plugin yields the key.
-- **Declarative summary sources.** `mogu.summary.register` accepts `source` instead of Lua `render` (e.g. `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`, optional top-level `when`). Sources use the separate 8-summary limit, do not compete on `driver:tool`, and are disabled by `"toolViews": false` (Lua `render` stays active).
-- **Summary source evaluation.** The host scans only the newest matching call within the **last 8,192 items**; missing data, failed `when`, empty blocks, or output over **8 KiB** omit the card without checking older calls. `source.card` allows read-only `blocks` only (no buttons, clicks, collapsible sections/rows, or row keys); `elapsed` requires row scope.
+1. Up to 16 `register` and `usage` declarations combined per plugin. No duplicate `driver:tool` within `card` or `usage`, even with different `when`.
+2. Across plugins, the lexicographically first plugin ID wins per category and key. **Choose the provider before evaluating `when`. No fallback on mismatch.** A plugin's `codex:worker` card replaces `@host`. Cards grant no history access. Diffs and images stay native.
+3. Settings lists all keys, including shadowed ones. Disable the plugin or set `"toolViews": false` and [reload](plugins.md#reload) to release a key.
+
+`mogu.summary.register` can replace Lua `render` with `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }` and optional top-level `when`.
+
+- `source` has a separate limit of 8, outside `driver:tool` competition. `"toolViews": false` disables `source`, not `render`.
+- Check only the latest matching call in the newest 8,192 items. Omit on absence, failed conditions, empty blocks, or size over 8 KiB. Never scan back further. `source.card` allows read-only `blocks` only. No buttons, clicks, collapsible sections or rows, or row keys. `elapsed` is row-only.
 
 ### Cards and named views
 
-`mogu.tools.register` requires `card` (any mix of `title`, `badge`, `blocks`; top-level `expanded = true` suggests starting expanded). Only the card evaluates initially; put longer content in identifier-keyed `views` (each requiring `title` and `blocks`).
+`mogu.tools.register` requires `card` (combine `title`, `badge`, and `blocks`). Top-level `expanded = true` suggests starting expanded. Evaluate the card first. Load named `views` on click only. Each uses an identifier and requires `title` and `blocks`.
 
-- **Card links.** Whole-call views omit `each`/`key` and open from a `button` outside lists (unique stable `key` and `on.click.view`; `label` and `on.click.label` default to each other). Per-row clicks work only on first-level lists, require matching `each` and relative `row.key` on list and target view, and set `row.on.click.view` and `row.on.click.label` (evaluated in row scope). Both may live inside `section`; labels must be nonblank literal strings (≤256 bytes). Nested actions, commands, Lua callbacks, and view-to-view links are not supported.
-- **Stable `row.key`.** Always use a stable source ID, never an array index. Keys are nonnegative integers or nonblank, control-free strings (≤128 bytes) with stable type (`7` and `"7"` collide, yet changing type invalidates old targets). Uniqueness spans the **entire source array** (including filtered/omitted rows). Missing, invalid, or duplicate keys stay readable without click targets; unkeyed activity rows expand locally without carrying fold state across snapshots.
-- **Click validation and reconnects.** On click, `mogud` rechecks subscription, current binding, history access, and parent item, reevaluates the card to confirm visibility, and evaluates **only the requested view** without starting a writer. Reordering keeps identity; updates and reconnects resolve from the current card by session, plugin, parent item, and key — never by row position.
+| Link | Requirements |
+| --- | --- |
+| Whole call | `button` outside lists, unique stable `key` and `on.click.view`. `label` and `on.click.label` default to each other. Target has neither `each` nor `key` |
+| Single row | First-level lists only. `each` and relative `row.key` must match target `each` and `key` exactly. Set `row.on.click.view` and `row.on.click.label`. Evaluate in row scope |
+
+- Both links can live in `section`. Labels are nonblank literals ≤256 bytes. No nested actions, commands, Lua callbacks, or cross-view jumps.
+- Use stable source IDs for `row.key`, not array positions: nonnegative integers or nonblank control-free strings ≤128 bytes. Check duplicates across the entire array, including filtered or omitted rows. `7` and `"7"` collide. Type changes invalidate old targets. Invalid or duplicate keys stay readable but unlinkable. Unkeyed activity rows expand locally without preserving fold state across snapshots.
+- On click, the service rechecks subscription, binding, history access, and parent item. Recompute the card to confirm visibility, then evaluate only the selected view. No writer startup. Updates and reconnects resolve by session, plugin, parent item, and key, never row position.
 
 ### Paths, conditions, and values
 
@@ -324,10 +332,10 @@ Lists filter by `row.when` first: `max_rows` takes the first matches (default 64
 
 ### Usage projection
 
-`mogu.tools.usage` maps **snapshots, not deltas**, requires `driver = { "pi" }`, and restricts paths and conditions to `details` or its rows. Working totals update even when no card is opened, without subscribing to plan quotas or altering native Codex statistics.
+`mogu.tools.usage` reads Pi **snapshots, not deltas**. Requires `driver = { "pi" }`. Paths and conditions use only `details` or its rows. No open card or quota subscription required. Codex stats stay unchanged.
 
-- **Identity.** Require `each`, `index`, `live`, and optional `batch` (single path or ordered array). The task key combines tool name, first nonempty `batch` string (or tool call ID), and nonnegative integer index (nothing counts if both IDs are missing; IDs must be safe ≤4,096 bytes; missing index defaults to `0`, invalid skipped).
-- **`live` counters.** Require `input`, `output`, and `turns` paths (nonnegative integers; missing/invalid read as `0`): tracks latest `input` (may shrink) and highest cumulative `output`, ignoring snapshots whose turns decrease; the observer selects declarations at run reset. Exceeding the projection budget below drops the entire batch.
+- Require `each`, `index`, and `live`. Key by tool name, batch ID, and index. Optional `batch` (path or ordered array) takes the first nonempty string or falls back to call ID. Skip if both are missing. IDs must be safe and ≤4,096 bytes. Use a nonnegative integer index; missing defaults to `0`, invalid skips.
+- `live` needs `input`, `output`, and `turns` paths (nonnegative integers, missing/invalid becomes `0`). Keep the latest input and highest cumulative output. Ignore snapshots with decreasing turns. Select declarations at run reset. Drop the whole batch on budget overrun.
 
 ### Limits and troubleshooting
 

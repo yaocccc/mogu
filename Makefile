@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web release-web check-release-web build-release-web apk test verify test-stress
+.PHONY: all build dev mogud tui web release-web check-release-web build-release-web apk release test verify test-stress
 
 local_cpu := bash tests/local-cpu.sh
 LDFLAGS ?= -s -w
@@ -47,6 +47,10 @@ apk: web/node_modules/.package-lock.json
 	cd web/android && exec bash ../../tests/local-cpu.sh ./gradlew :app:assembleLocal
 	mkdir -p bin
 	cp web/android/app/build/outputs/apk/local/app-local.apk bin/mogu-android.apk
+
+# Upload these files individually. Other files in bin/ are not release assets.
+release: build apk
+	cd bin && sha256sum mogud mogu mogu-android.apk > SHA256SUMS
 
 # Include directories so removing or renaming a file also triggers a rebuild.
 web/dist/index.html: web/node_modules/.package-lock.json web/index.html web/vite.config.ts web/tsconfig.json \

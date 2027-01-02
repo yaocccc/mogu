@@ -4,148 +4,132 @@
 
 [English](#english) · [首页](../README.md) · [配置](configuration.md) · [Web 与手机](../web/README.md#简体中文)
 
-首次使用先[启动服务](../README.md#构建与运行)。下文以终端为例，Web 也支持大多数命令。用 `/help` 查当前可用的命令和[快捷键](#快捷键)。
+[首次启动](../README.md#安装与运行)后，用 `/help` 查当前命令和[快捷键](#快捷键)。下文以终端为例，多数命令也适用于 Web。
 
 ### 斜杠命令
 
-| 想做什么 | 怎么做 |
+| 任务 | 命令 |
 | --- | --- |
-| 开始任务 | `/new` 开草稿 → `/project` 选目录 → `/model` 选模型 → [发送](#发送消息) |
-| 接着上次做 | `/resume` [查历史](#侧栏)，`/name 名称` 改别名 |
-| 暂时离开 | `/quit` 退出终端或关掉网页，保持服务运行。要中止任务用 `/abort` |
-| 换个方案 | [`/fork` 分叉](#从此轮分叉) · [`/handoff` 换后端](#交接到其他后端) · [`/worktree` 换工作树](#新会话的工作树) |
-| 查进度 | `/summary` 查看[子任务](#子会话)和插件摘要 |
-| 压缩上下文 | 会话进程已启动且空闲时用 `/compact`。Pi 可附说明，Codex 不带参数，Antigravity CLI 不支持 |
-| 整理历史 | [`/archive` 归档，`/delete` 永久删除](#归档和删除) |
-| 改设置 | [`/setting [分组]`](#客户端设置) · [`/reload` 重载插件和部分配置](configuration.md#服务端配置mogudjson) |
+| 新任务 | `/new` 开草稿 → `/project` 选目录 → [`/model` 选模型](#模型面板) → [发送](#发送消息) |
+| 继续或改名 | [`/resume` 搜历史](#侧栏) · `/name 名称` 改别名 |
+| 离开或中止 | `/quit` 或关网页只退出客户端；服务保持运行。`/abort` 才中止任务 |
+| 换方案 | [`/fork` 分叉](#从此轮分叉) · [`/handoff` 换后端](#交接到其他后端) · [`/worktree` 换工作树](#新会话的工作树) |
+| 查进度 | `/summary` 看[子任务](#子会话)和插件摘要 |
+| 压缩上下文 | 会话进程已启动且空闲时用 `/compact`。Pi 可加说明，Codex 不带参数，Antigravity CLI 不支持 |
+| 整理历史 | [`/archive` 隐藏，`/delete` 永久删除](#归档和删除) |
+| 设置 | [`/setting [分组]`](#客户端设置) · [`/reload` 重载插件和部分配置](configuration.md#服务端配置mogudjson) |
 
-行首输入 `/` 补全。新草稿选定支持命令预览的后端（如 Pi）后，不必先发消息就能看到该项目的后端命令。预览会加载项目扩展，但不会创建会话。重名时按内置、[插件](plugins.md)、后端的顺序匹配。用 `/<id>.<cmd>` 或 `/plugin:<id>.<cmd>` 指定插件。未知命令可能作为普通消息发出。
+行首输入 `/` 补全。支持预览的后端（如 Pi）会在草稿中加载项目扩展、显示命令，不创建会话。重名按内置、[插件](plugins.md)、后端排序；用 `/<id>.<cmd>` 或 `/plugin:<id>.<cmd>` 指定插件。未知命令可能当作消息发送。
 
 ### 启动与连接
 
-`mogu` 不会启动 `mogud`。源码构建后，在仓库根目录给以下命令加 `bin/`：
+终端客户端不会启动服务。在[下载目录](../README.md#安装与运行)运行：
 
 ```sh
-mogu                         # 打开终端
-mogu --cwd /home/me/project  # 指定服务主机上的目录
-mogu -c                      # 继续当前目录的最近会话
+bin/mogu                        # 打开终端
+bin/mogu --cwd /home/me/project # 指定服务主机上的目录
+bin/mogu -c                     # 继续当前目录最近的会话
 ```
 
-- **核对主机。** 首次默认连本机，之后可能恢复上次连接。左上角可切换工作区或[配对](configuration.md#配对与远程访问)。打开[关注主机](configuration.md#启动时关注)的会话不会切换工作区，**对话主机可能与左上角不同**。
-- **选目录。** 项目是共享的常用目录，各客户端独立选择。点项目旁的 `+` 打开草稿；不加项目也能聊天。
-- **新建会话。** 每个客户端为每台主机保留一份「新会话」草稿。切换项目保留输入，回到目标项目的主工作区。首次发送才创建会话，**刷新或退出会丢失临时草稿**。
-
-多个客户端可接续同一会话，但不要用另一个 `mogud` 或原生 CLI 同时写入。
+- **核对对话主机。** 首次默认本机，之后可能恢复上次连接。左上角可切工作区或[配对](configuration.md#配对与远程访问)。打开[关注主机](configuration.md#启动时关注)的会话不切工作区，主机可能与左上角不同。
+- **选项目。** 项目是共享目录快捷方式，各端独立选择。点项目旁的 `+` 开草稿，也可不选项目。切项目保留输入，选中新项目的主工作树。
+- **留意草稿。** 每端每台主机一份临时草稿，首次发送才创建会话。刷新或退出会丢失草稿。可多端接续，别用另一 `mogud` 或原生 CLI 同时写入。
 
 ### 侧栏
 
-按 `Ctrl+R` 搜标题、首条消息、目录或 ID。输入框里从当前项目开始搜，侧栏里从全部项目开始。找不到？按 `Tab` 切到「全部项目」「已归档」或指定后端，再核对主机。搜索跨页生效。
+`Ctrl+R` 跨页搜标题、首条消息、目录或 ID。输入框默认搜当前项目，侧栏搜全部。用 `Tab` 切到全部项目、已归档或指定后端，找不到时再核对主机。
 
-- **看状态：** `●` 待答，转圈表示运行中，`✓` 已完成未读。左侧图标代表后端。每组先列 5 条空闲历史，当前、活跃、待答和未读会话可额外显示。按最近确认送达的用户消息排序，打开历史不置顶。
-- **按项目看：** 点分组按钮或聚焦标题按 `g`。工作树按归属分组，无记录时只匹配相同目录。悬停项目名查看路径。
-- **用键盘：** 先给 `mogu.sidebar.focus` [绑定按键](configuration.md#终端配置tuijson)。在「项目」标题按 `n` 加目录，在项目行按 `n` 开草稿、`→` 或 `m` 管理项目。分页行按 `→` 加载、`←` 收起。
+- **状态：** 左图标表示后端。`●` 待答，转圈运行中，`✓` 已完成未读。每组先列 5 条空闲历史，另列当前、活跃、待答和未读项。按最近确认送达的用户消息排序，打开历史不置顶。
+- **分组：** 点分组按钮或聚焦标题按 `g`。工作树按归属分组，无记录时只匹配相同目录。悬停项目名看路径。
+- **键盘：** 给 `mogu.sidebar.focus` [绑定按键](configuration.md#终端配置tuijson)。`n` 在「项目」标题加目录，在项目行开草稿；`→` 或 `m` 管理项目。分页行用 `→` 加载、`←` 收起。
 
 ### 发送消息
 
-运行中可补充要求，不能同时换模型、思考档位或速度。不支持追加时会拒绝，不排队。Antigravity CLI 另发请求，不保证加入当前轮。
+运行中可追加要求，不能同时换模型、思考档位或速度。不支持追加时拒绝、不排队；Antigravity CLI 另发请求，不保证加入当前轮。
 
-**断线或超时不要直接重发。** 输入恢复不代表没送达。
+**断线或超时不要直接重发。恢复输入不代表没送达。**
 
-| 状态 | 怎么处理 |
+| 状态 | 下一步 |
 | --- | --- |
-| 正在发送 | 等待接收。已接收不等于已完成 |
+| 正在发送 | 等待接收。接收不等于完成 |
 | 明确未送达 | 原客户端有副本时恢复文字、图片和交接草稿。修正后再发 |
-| 送达不明 | 可能恢复输入，不自动重发。`Alt+R` 只查当前会话未决回执，查不到仍要核对原会话历史 |
+| 送达不明 | 可能恢复输入，不自动重发。`Alt+R` 只查本会话未决回执，查不到仍需核对原历史 |
 | 已接收，结果不明 | 不恢复输入。[核对原操作和历史](configuration.md#故障恢复) |
 
-恢复输入会**覆盖同一输入框的新内容**，重复回执不会再次覆盖。新建失败或断线时按原项目和工作树找草稿。Web 还可查「未发送草稿」；未决消息的文字可能存入浏览器本地存储，图片只留在内存，刷新后丢失。
+恢复会**覆盖同一输入框的新内容**，重复回执不再覆盖。新建失败或断线后按原项目和工作树找草稿。Web 另查「未发送草稿」；未决文字可能存入本地存储，图片只在内存中，刷新即丢。
 
 #### 文件和图片
 
-- `@` 搜服务主机上的项目文件，`Tab` 补全。粘贴本机路径不会上传文件。终端点路径默认在本机打开，找不到就复制路径；Web 可[预览服务端文件](../web/README.md#预览助手回复中的文件)。
-- `Ctrl+V` 粘贴图片，删 `[imageN]` 移除。终端消息含图片须小于 16 MiB；[Web 限制不同](../web/README.md#会话与交互)。
-- 拖选即复制，按住 `Shift` 用终端原生选区。代码块即使折叠，点「复制」也能复制全文。
+- `@` 搜服务主机上的项目文件，`Tab` 补全。粘路径不会上传。终端默认本机打开，找不到则复制路径；Web 可[预览服务端文件](../web/README.md#预览助手回复中的文件)。
+- `Ctrl+V` 粘图，删 `[imageN]` 移除。终端消息含图须小于 16 MiB；[Web 限制不同](../web/README.md#会话与交互)。
+- 拖选即复制，按住 `Shift` 用终端原生选区。折叠代码块也可复制全文。
 
 #### 工具结果与视图
 
-点工具组展开，点「更早的调用」查旧记录，点「查看 ↗」看详情。`F7` 选择[工具视图](tool-views.md)链接，`Enter` 打开，`Esc` 返回，不会重跑工具。
+点工具组展开，「更早的调用」看旧记录，「查看 ↗」看详情。`F7` 选择[工具视图](tool-views.md)链接，`Enter` 打开，`Esc` 返回，不会重跑工具。
 
-Codex 的失败或被拒卡片也可能展示补丁，**只有已完成的调用才表示补丁已应用**。输出截断时，等本轮结束再查[完整历史](protocol.md#原生-codex-文件变更与未知条目)。
+Codex 失败或被拒的卡片也可能显示补丁，**仅完成的调用表示已应用**。截断时等本轮结束再查[完整历史](protocol.md#原生-codex-文件变更与未知条目)。
 
 #### 问卷与对话框
 
-- `Tab` 暂缓；按 `F6` 或点问题继续。多端同时回答，先提交的生效。
-- 单题答完即提交。多题用 `←`/`→` 切题，`Space` 勾选，`Enter` 保存本题，在总结页确认提交。取消丢弃整组。Mogu 问卷可自由输入，原生表单可能限选。
-- **批准工具不等于回答问题。** Codex 可能先请求一次性批准 `ask_question`。[信任此会话](configuration.md#审批与信任)不会替你批准这类请求。
+- `Tab` 暂缓，`F6` 或点问题继续。多端以首次提交为准。
+- 单题答完即提交。多题用 `←`/`→` 切题，`Space` 勾选，`Enter` 保存本题，在总结页提交。取消丢弃整组。Mogu 支持自由输入，原生表单可能限选。
+- **工具批准不代答。** Codex 可能先请求一次性批准 `ask_question`；[会话信任](configuration.md#审批与信任)不代批。
 
 ### 换一种方式继续任务
 
 #### 模型面板
 
-`/model` 中按 `Tab` 换后端分组，`↑`/`↓` 选模型，`Enter` 应用并关闭。`Space` 应用但不关闭，`Esc` 不撤销。新草稿可选任一实例，已有会话只能在原实例内换模型，下一轮生效。
+`/model` 中用 `Tab` 换后端组，`↑`/`↓` 选模型，`Enter` 应用并关闭。`Space` 只应用，`Esc` 不撤销。新草稿可选任一实例，已有会话只在原实例换模型，下一轮生效。
 
-需要区分后端时，模型名前的标识在 Web 上只显示所选后端的图标（悬停可查看全名），在终端只显示 `short`。缺少对应标识时显示后端名称或实例 ID。
-
-终端与 Web 分别记住每台主机上次手选的模型。不可用时，新草稿预选首个可用模型，不改偏好。[找不到模型？](configuration.md#故障速查)
-
-支持时，在 `Thinking` 和 `Fastmode` 行按 `←`/`→` 调整，按实例、提供方和模型记忆。无偏好时思考档位依次尝试 `high`、`medium`、`xhigh`，否则不指定。Codex `normal` 指定标准速度，`auto` 沿用线程设置。
+- Web 用图标区分后端（悬停看全名），终端用 `short`，缺失时显示后端名或实例 ID。两端按主机分别记住手选模型。不可用时草稿预选首个可用模型，不改偏好。[排障](configuration.md#故障速查)
+- 用 `←`/`→` 调整支持的 `Thinking` 和 `Fastmode`，按实例、提供方、模型记忆。思考默认依次尝试 `high`、`medium`、`xhigh`，否则不指定。Codex `normal` 用标准速度，`auto` 沿用线程设置。
 
 #### 从此轮分叉
 
-在已有会话用 `/fork` 或悬停自己的消息。**选中轮次立即创建独立会话**，原任务和草稿不变。断线先查历史，别重复创建。
-
-Pi 空闲时可从末条消息复制当前分支，较早轮次须有完整回复和工具结果。Codex 从已完成轮次末尾分叉，含追加输入。Antigravity CLI 不支持。[分叉规则](protocol.md#7-从某一轮分叉)
+`/fork` 或悬停自己的消息，**选中轮次立即创建独立会话**，原任务和草稿不变。断线先查历史。Pi 空闲时可从末条消息复制当前分支，较早轮次须有完整回复和工具结果。Codex 从完成轮次末尾分叉，含追加输入。Antigravity CLI 不支持。[分叉规则](protocol.md#7-从某一轮分叉)
 
 #### 交接到其他后端
 
-1. 用 `/handoff` 选目标实例。有旧草稿时确认覆盖或取消。
-2. 检查摘要（[默认 32 KiB](configuration.md#服务端配置mogudjson)，不含图片、推理、工具调用和结果）。[自动脱敏](protocol.md#交接摘要)可能遗漏密钥、私有代码或个人信息。
-3. 确认目标可接收后手动发送，才会启动新任务。两边历史独立。
+1. `/handoff` 选目标实例，确认覆盖已有草稿或取消。
+2. 检查摘要（[默认 32 KiB](configuration.md#服务端配置mogudjson)，不含图片、推理、工具调用和结果）。[自动脱敏](protocol.md#交接摘要)可能漏掉密钥、私有代码或个人信息。
+3. 核对目标后手动发送才启动新任务。两边历史独立。
 
 #### 新会话的工作树
 
-在 Git 工作树根目录开新草稿，用 `/worktree` 选择现有工作树，或输入名称确认创建。切换保留输入，不复制历史。
+在 Git 工作树根目录开草稿，用 `/worktree` 切换或输入名称创建。切换保留输入，不复制历史。
 
-新工作树从 `HEAD` 建同名分支，默认放在 `~/.config/mogu/worktrees/<名称>`。**确认后立即创建，不发消息也会保留**。不复制未提交改动，不自动合并。断线先查列表，发送前核对目录。
-
-删除工作树后，本地分支仍会保留。再次用同名分支创建时，终端和 Web 会先询问是否覆盖。**覆盖会把分支重置到所选起点（默认 `HEAD`），可能丢失该分支独有的提交。** 要保留这些提交，请取消并换一个分支名。其他工作树正在使用的分支不能覆盖。
-
-创建失败后，用 `git worktree list --porcelain` 检查是否有标为 `locked mogu: checkout incomplete` 的工作树。它不会出现在选择器中。确认创建已停止、核查分支和目录后，才能用 `git worktree unlock <path>` 解锁并手动处理。
-
-Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存的文本差异。页面可见且在线时，任务运行中或工作区有改动就每 5 秒刷新一次。任务结束时立即刷新，两秒缓存过期后再查一次。切回页面或窗口重新聚焦也会刷新。
+- **确认即创建**，未发消息也保留。默认从 `HEAD` 建同名分支，目录为 `~/.config/mogu/worktrees/<名称>`。不复制未提交改动，不自动合并。断线查列表，发送前核对目录。
+- 删除工作树保留分支。重用同名分支需确认：**覆盖会重置到所选起点（默认 `HEAD`），可能丢失独有提交**。要保留请取消并改名。其他工作树占用的分支不能覆盖。
+- 创建失败后用 `git worktree list --porcelain` 查 `locked mogu: checkout incomplete`；这类工作树不在选择器中。确认创建已停止并核对分支、目录，才能 `git worktree unlock <path>` 后手动处理。
 
 #### 子会话
 
-[配置 `review`](configuration.md#子会话配置) 后，新开 Pi 或 Codex 会话，告诉它：「用 review 子会话审查当前改动，只报告问题。」子会话有独立上下文，默认共用目录。并行改代码可要求独立工作树。只允许一层，不能脱离父会话。
+[配置 `review`](configuration.md#子会话配置) 后，在新 Pi 或 Codex 会话中说：「另开一个只读 review 子会话，核对实现和测试，只报告问题。」无需全局 Skill。子会话上下文独立，默认共享目录，只能一层、不能脱离。并行改代码应划分文件或要求独立工作树。
 
-父会话的 MCP 工具说明会提示它复用已有子会话、划分写入范围并核验结果，无需安装全局 Skill。需要独立审查时，可以明确要求：「另开一个只读子会话，检查实现和测试是否符合需求。」
-
-- `/summary` →「子任务」看进度。列表按首次派发时间从早到晚排列，状态变化和后续消息不会改变顺序。`Alt+↑`/`Alt+↓` 选择，`Alt+Enter` 进入，`Alt+↑` 返回父会话。
-- 侧栏的父会话提示待答时按 `→`，Web 点「应答子任务」。归档后也可从「子任务待应答」进入。
-- 完成或失败会自动汇报。迟到的报告不会唤醒已停止的父会话。服务崩溃后不保证补发，请核对结果，别把空闲当成功。[派发与中断规则](architecture.md#子会话归属)
-- 子任务或审查结束后，工具说明建议父会话默认保留子会话，方便追问或复用。只有整项工作完成、确认不再需要跟进时，才考虑用 `archive_subagent` 归档已结束的直属子会话。「子任务」默认隐藏已归档项，但仍显示运行中、待应答或投递未决的任务。需要再次派发时，请先在[已归档](#归档和删除)中恢复。
-- 独立工作树从 `HEAD` 创建，不包含未提交改动。工作树和分支不会随派发失败自动删除。如果首条回执表示投递中、失败或结果未知，`create_subagent` 会附加 `worktreeNotice`。投递中请等待结果，不要重发。手动清理前先用 `git worktree list` 和 `git branch --list 'agent-*'` 核对。
+- **进度：** `/summary` →「子任务」按首次派发时间正序排列。`Alt+↑`/`Alt+↓` 选择，`Alt+Enter` 进入，`Alt+↑` 返回父会话。待答时在父会话行按 `→`，Web 点「应答子任务」。归档后仍可从「子任务待应答」进入。
+- **核验：** 成功或失败自动回报。迟到报告不唤醒已停止的父会话，服务崩溃后可能漏报。空闲不代表成功。[派发与中断](architecture.md#子会话归属)
+- **复用：** 默认保留。整项工作完成且无需追问后，才考虑用 `archive_subagent` 归档已结束的直属子会话。列表仍显示运行中、待答或投递未决的归档项。再次派发前先[恢复](#归档和删除)。
+- **独立工作树：** 从 `HEAD` 创建，不含未提交改动。派发失败不自动清理。首条回执为投递中、失败或不明时，`create_subagent` 附 `worktreeNotice`。投递中请等待，不重发。清理前查 `git worktree list` 和 `git branch --list 'agent-*'`。
 
 ### 归档和删除
 
-**只想隐藏就用 `/archive`**，保留历史、子会话和工作树。`/resume` →「已归档」中按 `Enter` 恢复并打开，`Ctrl+R` 只恢复。
+**只想隐藏用 `/archive`**，保留历史、子会话和工作树。`/resume` →「已归档」中 `Enter` 恢复并打开，`Ctrl+R` 只恢复。
 
-`/delete` **永久删除原生历史**。先停相关任务，核对确认范围：
+`/delete` **永久删除原生历史**。先停相关任务，核对范围：
 
-- 删父会话也会删直属子会话（含已归档）、相关原生子线程和列出的子会话独占工作树，不含普通分叉。
-- 当前会话的「删除工作树」默认不勾选。移除会丢失**未提交改动和未跟踪文件**，保留分支。共享或归属不明的目录跳过；移除失败不恢复会话。
-- Web「清空」删除**所有项目**可批量删除的归档会话，含筛选范围外的条目，不移除工作树。
-- 结果不明先查原生历史，不要重试。Antigravity CLI 还可能删除派生会话；结果不明时禁止续写或再删。任务结束后重启 `mogud` 仅解除限制，不补删也不证明成功。[删除规则](protocol.md#改名删除与隐藏)
+- 删父会话包括直属子会话（含已归档）、相关原生子线程、列出的子会话独占工作树，不含普通分叉。
+- 当前会话默认不删除工作树。移除会丢失**未提交改动和未跟踪文件**，保留分支。跳过共享或归属不明的目录，移除失败不恢复会话。
+- Web「清空」删除**所有项目**符合条件的归档项，含筛选范围外的条目，不移除工作树。
+- 结果不明先查原生历史，不重试。Antigravity CLI 可能连带删除派生会话；结果不明时禁止续写和再删。任务结束后重启 `mogud` 只解除限制，不补删也不证明成功。[删除规则](protocol.md#改名删除与隐藏)
 
 ### 客户端设置
 
 <a id="客户端配置-tuijson"></a>
 
-在终端用 `/setting` 打开设置，按 `Tab` / `Shift+Tab` 或点击分组切换。`↑` / `↓` 选择条目，`Enter` 打开或应用，`Esc` 返回。查看详情时，点击当前分组或左栏当前条目可返回上一级；点击其他条目可直接切换。
-
-在「子会话」中，用方向键或鼠标选中名称、描述即可输入。描述中按 `Enter` 换行、`Ctrl+S` 移到下一项。切换字段保留草稿，只有选择「保存」才会写入修改。
-
-外观和按键只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
+- `/setting` 中用 `Tab` / `Shift+Tab` 或点击切组，`↑` / `↓` 选项，`Enter` 打开或应用，`Esc` 返回。点当前分组或选中项返回上级，点其他项直接切换。
+- 「子会话」中聚焦名称、描述即可输入。描述中 `Enter` 换行，`Ctrl+S` 移到下一项。切换保留草稿，只有「保存」才写入。
+- 外观和按键只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
 
 ### 快捷键
 
@@ -172,150 +156,134 @@ Windows/WSL 粘贴和上一个模型可能用 `Alt+V`、`Alt+P`。粘图需 `wl-
 <a id="mogu-user-guide"></a>
 [简体中文](#简体中文) · [Home](../README.en.md) · [Configuration](configuration.md#english) · [Web and mobile](../web/README.md#use)
 
-New here? [Start the service](../README.en.md#build-and-run) first. These examples use the terminal. Most commands also work on the Web. `/help` shows available commands and [shortcuts](#key-bindings).
+[Start the service](../README.en.md#install-and-run), then use `/help` for available commands and [shortcuts](#key-bindings). Most terminal commands also work on the Web.
 
 ### Slash commands
 
-| Task | How |
+| Task | Command |
 | --- | --- |
-| Start work | `/new` for a draft → `/project` for a directory → `/model` for a model → [send](#sending-messages) |
-| Pick up where you left off | `/resume` to [search history](#sidebar), `/name <name>` to set an alias |
-| Leave a task running | `/quit` the terminal or close the page. Keep the service running. Use `/abort` to stop the task |
-| Try another approach | [`/fork` from a turn](#fork-from-a-turn) · [`/handoff` to another backend](#hand-off-to-another-backend) · [`/worktree` for a separate checkout](#worktrees-for-new-sessions) |
+| Start | `/new` → `/project` → [`/model`](#model-picker) → [send](#sending-messages) |
+| Resume or rename | [`/resume` to search](#sidebar) · `/name <name>` for an alias |
+| Leave or stop | `/quit` or closing the page leaves work running while the service runs. `/abort` stops the task |
+| Change course | [`/fork` from a turn](#fork-from-a-turn) · [`/handoff` to another backend](#hand-off-to-another-backend) · [`/worktree` for a checkout](#worktrees-for-new-sessions) |
 | Check progress | `/summary` for [subtasks](#subagents) and plugin summaries |
-| Compact context | Use `/compact` with a running but idle session process. Pi accepts instructions, Codex takes no arguments, and Antigravity CLI doesn't support it |
-| Organize history | [`/archive` to hide, `/delete` to permanently delete](#archiving-and-deletion) |
-| Change settings | [`/setting [group]`](#client-settings) · [`/reload` for plugins and selected settings](configuration.md#mogudjson) |
+| Compact context | `/compact` needs a running but idle session process. Pi accepts instructions, Codex takes no arguments, Antigravity CLI doesn't support it |
+| Manage history | [`/archive` to hide, `/delete` to erase](#archiving-and-deletion) |
+| Settings | [`/setting [group]`](#client-settings) · [`/reload` for plugins and selected settings](configuration.md#mogudjson) |
 
-Type `/` at the start of a line for completions. Select a backend that supports command previews (such as Pi) to see project commands in a new draft before sending the first message. Previewing loads project extensions without creating a session. Built-ins take precedence over [plugins](plugins.md#english), then backend commands. Use `/<id>.<cmd>` or `/plugin:<id>.<cmd>` for a specific plugin. Unknown commands may be sent as ordinary messages.
+Type `/` at the start of a line for completions. Backends with previews (e.g. Pi) load project extensions and show commands in drafts without creating a session. Built-ins take precedence over [plugins](plugins.md#english), then backend commands. Target a plugin with `/<id>.<cmd>` or `/plugin:<id>.<cmd>`. Unknown commands may be sent as messages.
 
 <a id="first-run-recap"></a>
 
 ### Starting and connecting
 
-`mogu` doesn't start `mogud`. For a source build, run these from the repository root with a `bin/` prefix:
+The client doesn't start the service. Run from the [download directory](../README.en.md#install-and-run):
 
 ```sh
-mogu                         # Open the terminal client
-mogu --cwd /home/me/project  # Pick a directory on the service host
-mogu -c                      # Resume the latest session in this directory
+bin/mogu                        # Open the terminal
+bin/mogu --cwd /home/me/project # Directory on the service host
+bin/mogu -c                     # Resume the latest session here
 ```
 
-- **Check the host.** The first run defaults to the local host. Later runs may restore the last connection. Switch workspaces or [pair](configuration.md#pairing-and-remote-access) at the top left. Opening a session on a [followed host](configuration.md#follow-on-startup) doesn't switch workspaces. **The chat can be on a different host.**
-- **Pick a directory.** Projects are shared shortcuts to directories. Each client chooses its own. Click `+` next to a project to open a draft, or chat without a project.
-- **Mind the draft.** Each client keeps one New Session draft per host. Switching projects keeps the input but selects the new project's main worktree. The first send creates the session. **Refreshing or quitting discards temporary drafts.**
-
-You can use several clients, but don't write to the same session from another `mogud` or native CLI at the same time.
+- **Check the chat host.** The first connection defaults to local; later ones may restore the last host. Switch workspaces or [pair](configuration.md#pairing-and-remote-access) at top left. Opening a session on a [followed host](configuration.md#follow-on-startup) doesn't switch workspaces, so the chat host may differ.
+- **Choose a project.** Projects are shared directory shortcuts selected per client. Click `+` for a draft, or chat without a project. Switching projects keeps input and selects the new project's main worktree.
+- **Watch your draft.** Each client has one temporary draft per host. Sending creates the session; refreshing or quitting loses the draft. Share sessions across clients, not simultaneous writers such as another `mogud` or a native CLI.
 
 ### Sidebar
 
-Press `Ctrl+R` to search titles, first messages, directories, or IDs. Search starts in the current project from the editor, or all projects from the sidebar. Can't find a session? Press `Tab` for All projects, Archived, or a specific backend, then check the host. Search covers all pages.
+`Ctrl+R` searches all pages by title, first message, directory, or ID. The editor starts in the current project; the sidebar searches all. Use `Tab` for All projects, Archived, or a backend. Check the host if a session is missing.
 
-- **Status:** `●` needs a reply, a spinner means running, and `✓` means completed but unread. The left icon identifies the backend. Each group starts with 5 idle sessions plus current, active, pending, or unread sessions. The last confirmed user message determines order, not when you opened a session.
-- **Projects:** Click the grouping control or press `g` on a focused heading. Worktrees appear under their project. Without a recorded link, only exact directory matches count. Hover over a project for its path.
-- **Keyboard:** [Bind a key](configuration.md#tuijson) to `mogu.sidebar.focus`. Press `n` on the Projects heading to add a directory. On a project, `n` opens a draft and `→` or `m` opens its menu. On a pagination row, `→` loads more and `←` collapses.
+- **Status:** The left icon identifies the backend. `●` needs a reply, a spinner means running, `✓` means finished but unread. Groups show 5 idle sessions plus current, active, pending, and unread ones. Order follows the latest confirmed user message, not when you opened history.
+- **Groups:** Click the grouping control or press `g` on a heading. Worktrees group by recorded project, otherwise exact directory. Hover for the path.
+- **Keyboard:** [Bind](configuration.md#tuijson) `mogu.sidebar.focus`. On Projects, `n` adds a directory; on a project, `n` starts a draft and `→` or `m` opens its menu. On a pagination row, `→` loads more and `←` collapses.
 
 ### Sending messages
 
-During a run you can add instructions but can't also change the model, thinking level, or speed. Unsupported follow-ups are rejected, not queued. Antigravity CLI sends a separate request that may not join the current turn.
+During a run you can add instructions, but not change model, thinking level, or speed. Unsupported follow-ups are rejected, not queued. Antigravity CLI sends a separate request that may miss the current turn.
 
-**Don't resend after a disconnect or timeout.** Restored input doesn't prove non-delivery.
+**Don't resend after a timeout or disconnect. Restored input doesn't prove non-delivery.**
 
-| Status | What to do |
+| Status | Next step |
 | --- | --- |
 | Sending | Wait for acceptance. Accepted doesn't mean finished |
-| Definitely not delivered | The original client restores text, images, and handoff drafts if it still has a copy. Fix the issue before resending |
-| Delivery unknown | Input may return. Nothing is resent automatically. `Alt+R` checks only this session's pending receipts. Check the original history even if there's no match |
-| Accepted, outcome unknown | Input isn't restored. [Check the original operation and history](configuration.md#recovery) |
+| Not delivered | The original client restores text, images, and handoff drafts if available. Fix the issue before resending |
+| Delivery unknown | Input may return. No automatic resend. `Alt+R` checks only this session's pending receipts. Check the original history even without a match |
+| Accepted, outcome unknown | No input restoration. [Check the operation and history](configuration.md#recovery) |
 
-Restoring input **overwrites new text in the same editor without asking**. Duplicate receipts don't overwrite later edits again. If creation fails or disconnects, look under the original project and worktree. On the Web, also check Unsent drafts. The browser may save pending text in local storage. Images stay in memory and are lost on refresh.
+Restoring **overwrites new input in the same editor**, but duplicate receipts don't overwrite it again. After a failed creation or disconnect, check the original project and worktree. On the Web, also check Unsent drafts. Pending text may enter local storage; images are lost on refresh.
 
 #### Files and images
 
-- Type `@` to search project files on the service host, then `Tab` to complete. Pasting a local path doesn't upload the file. The terminal opens paths locally by default or copies missing paths. Web can [preview remote files](../web/README.md#preview-files-in-assistant-replies).
-- `Ctrl+V` pastes an image. Delete its `[imageN]` marker to remove it. Keep terminal messages under 16 MiB including images. [Web limits differ](../web/README.md#sessions-and-controls).
-- Drag to copy. Hold `Shift` for the terminal's native selection. Copy on a folded code block still copies all the code.
+- `@` searches project files on the service host; `Tab` completes. Pasting a path doesn't upload a file. The terminal opens paths locally or copies missing paths. Web can [preview remote files](../web/README.md#preview-files-in-assistant-replies).
+- Paste images with `Ctrl+V`; remove them by deleting `[imageN]`. Keep terminal messages under 16 MiB including images. [Web limits differ](../web/README.md#sessions-and-controls).
+- Drag to copy, or hold `Shift` for native selection. Copy includes all code even when folded.
 
 #### Tool results and views
 
-Click a tool group to expand it, earlier calls for older entries, or View ↗ for details. `F7` selects [tool view](tool-views.md#english) links, `Enter` opens one, and `Esc` returns. Opening a view doesn't rerun the tool.
+Expand a tool group, choose earlier calls, or click View ↗. `F7` selects [view links](tool-views.md#english), `Enter` opens, `Esc` returns. Views don't rerun tools.
 
-Even failed or rejected Codex calls may show a proposed patch. **Only a completed call indicates an applied change.** For truncated output, check the [full history](protocol.md#native-codex-file-changes-and-unknown-items) after the turn.
+Failed or rejected Codex calls may show patches. **Only completed calls indicate applied changes.** For truncated output, check [full history](protocol.md#native-codex-file-changes-and-unknown-items) after the turn.
 
 #### Questionnaires and dialogs
 
-- Press `Tab` to defer. Press `F6` or click the question to resume. Across devices, the first submission wins.
-- Single answers submit immediately. For multiple questions, `←`/`→` switches questions, `Space` selects options, and `Enter` saves an answer. Confirm on the summary page. Cancelling discards all answers. Mogu accepts free text; native forms may restrict choices.
-- **Tool approval isn't an answer.** Codex may first request one-time approval for `ask_question`. [Session trust](configuration.md#approvals-and-trust) doesn't approve these requests for you.
+- `Tab` defers; `F6` or a click resumes. The first submission across clients wins.
+- Single answers submit immediately. For multiple questions, use `←`/`→` to navigate, `Space` to select, `Enter` to save, then confirm the summary. Cancel discards all answers. Mogu accepts free text; native forms may restrict choices.
+- **Tool approval isn't an answer.** Codex may require one-time `ask_question` approval even with [session trust](configuration.md#approvals-and-trust).
 
 ### Ways to continue a task
 
 #### Model picker
 
-In `/model`, switch backend groups with `Tab`, select with `↑`/`↓`, and apply and close with `Enter`. `Space` applies without closing. `Esc` doesn't undo changes. A new draft can use any available instance. Existing sessions stay on their original instance. Changes apply next turn.
+In `/model`, `Tab` switches backend groups, `↑`/`↓` selects, `Enter` applies and closes, `Space` applies without closing. `Esc` doesn't undo. Drafts can use any instance. Existing sessions stay on their original instance; changes apply next turn.
 
-When distinguishing backends, Web shows only the selected backend’s icon before the model name (hover for the full name). The terminal shows only its `short`. If the corresponding identifier is missing, the client shows the backend name or instance ID.
-
-The terminal and Web remember your last manual choice separately for each host. If unavailable, new drafts preselect the first available model without changing your preference. [Missing a model?](configuration.md#troubleshooting)
-
-Use `←`/`→` on `Thinking` and `Fastmode` when supported. Choices are stored by instance, provider, and model. Without a preference, thinking tries `high`, `medium`, then `xhigh`, otherwise stays unspecified. Codex `normal` sets standard speed; `auto` uses the thread setting.
+- Web identifies backends by icon (hover for the name), the terminal by `short`. Both fall back to the backend name or instance ID. Each client remembers manual choices per host. Drafts fall back to the first available model without changing preferences. [Troubleshooting](configuration.md#troubleshooting)
+- Adjust supported `Thinking` and `Fastmode` options with `←`/`→`. Choices persist per instance, provider, and model. Thinking tries `high`, `medium`, then `xhigh` by default, otherwise stays unspecified. Codex `normal` means standard speed; `auto` keeps the thread setting.
 
 #### Fork from a turn
 
-Use `/fork` in a saved session or hover over your message. **Selecting a turn immediately creates a separate session.** The original task and draft stay intact. Check history after a disconnect to avoid duplicates.
-
-When idle, Pi can copy the current branch from the last message. Earlier turns require complete replies and tool results. Codex forks at the end of a completed turn, including later input in that turn. Antigravity CLI doesn't support forks. [Fork rules](protocol.md#7-fork-from-a-turn)
+Use `/fork` or hover over your message. **Selecting a turn creates a session immediately** without changing the original task or draft. Check history after a disconnect. Idle Pi can copy the current branch from the last message; earlier turns need complete replies and tool results. Codex forks after a completed turn including follow-ups. Antigravity CLI can't fork. [Rules](protocol.md#7-fork-from-a-turn)
 
 #### Hand off to another backend
 
-1. Use `/handoff` to choose the target instance. Confirm replacement of any existing draft or cancel.
-2. Check the summary ([32 KiB by default](configuration.md#mogudjson), excluding images, reasoning, tool calls, and results). [Automatic redaction](protocol.md#handoff-disclosure) can miss secrets, private code, or personal data.
-3. Verify the destination before sending manually. Only then does the new task start. The histories stay separate.
+1. Use `/handoff` to choose an instance. Confirm replacing any draft or cancel.
+2. Review the summary ([32 KiB by default](configuration.md#mogudjson); no images, reasoning, tool calls, or results). [Redaction](protocol.md#handoff-disclosure) may miss secrets, private code, or personal data.
+3. Verify the destination and send manually to start the new task. Histories stay separate.
 
 #### Worktrees for new sessions
 
-Open a draft at a Git worktree root. Use `/worktree` to select an existing worktree or enter a name and confirm creation. Switching keeps your input but doesn't copy history.
+In a draft at a Git worktree root, use `/worktree` to switch or name a new checkout. Switching keeps input, not history.
 
-New worktrees use a same-named branch from `HEAD`, under `~/.config/mogu/worktrees/<name>` by default. **Creation is immediate, even if you never send.** Uncommitted changes aren't copied. Nothing merges automatically. Check the list after a disconnect and verify the directory before sending.
-
-Removing a worktree leaves its local branch behind. When you create another worktree with the same branch name, the terminal and Web ask before overwriting it. **Resetting to the selected starting point (`HEAD` by default) may lose commits unique to that branch.** To keep them, cancel and choose another branch name. You cannot overwrite a branch in use by another worktree.
-
-After a failed creation, check `git worktree list --porcelain` for entries marked `locked mogu: checkout incomplete`. They stay out of the picker. Only after creation has stopped and you have checked the branch and directory should you run `git worktree unlock <path>` and finish recovery manually.
-
-Like the terminal, the Web header counts both staged and unstaged text changes. While the page is visible and connected, Git line counts refresh every 5 seconds during a run or while the worktree has changes. They refresh when a run ends, again after the two-second cache expires, and when you return to the page or refocus the window.
+- **Confirmation creates the checkout immediately**, even without sending. Defaults: same-named branch from `HEAD` under `~/.config/mogu/worktrees/<name>`. No uncommitted changes or automatic merges. Check the list after disconnects and the directory before sending.
+- Removal keeps the branch. Reuse requires confirmation: **resetting to the selected start (default `HEAD`) can lose unique commits.** Cancel and rename to keep them. Branches in use elsewhere can't be overwritten.
+- After failure, check `git worktree list --porcelain` for `locked mogu: checkout incomplete` entries hidden from the picker. Confirm creation has stopped and verify branch and directory before `git worktree unlock <path>` and manual recovery.
 
 #### Subagents
 
-[Set up a `review` profile](configuration.md#subagent-profiles). In a new Pi or Codex session, ask: “Use the review subagent to check my changes. Report issues only.” Children have separate contexts but share the directory by default. Request a separate worktree for parallel edits. Children can't detach or delegate further.
+[Configure `review`](configuration.md#subagent-profiles), then ask a new Pi or Codex session: “Start a fresh read-only review subagent to check the implementation and tests. Report issues only.” No global skill needed. Children have separate contexts, share the directory by default, and can't detach or delegate. Assign separate files or request independent worktrees for parallel edits.
 
-The parent's MCP tool descriptions guide it to reuse children, assign non-overlapping files and verify results. No global skill is needed. For an independent review, try: “Start a fresh read-only subagent to check the implementation and tests against the requirements.”
-
-- `/summary` lists subtasks in the order they were first delegated, earliest first. Status changes and follow-up messages don't reorder them. Select with `Alt+↑`/`Alt+↓`, open with `Alt+Enter`, and return to the parent with `Alt+↑`.
-- When the parent row shows a pending request, press `→` or use the subtask reply control on the Web. Archived tasks can still appear under pending requests.
-- Children report completion or failure automatically. Late reports don't wake a stopped parent. After a service crash, notifications may be lost. Check the result; idle doesn't mean success. [Dispatch and interruption](architecture.md#subagent-ownership)
-- The tool guidance recommends keeping children available for reuse after a subtask or review ends. The parent should consider using `archive_subagent` on a settled direct child only when the overall request is complete and it’s clear no follow-up is needed. The subtask list hides archived entries by default but keeps running tasks, pending requests and unresolved deliveries visible. [Restore the child](#archiving-and-deletion) before asking the parent to reuse it.
-- A separate worktree starts at `HEAD` without uncommitted changes. A failed dispatch does not automatically remove the checkout or branch. If the first receipt reports pending, failed or unknown delivery, `create_subagent` includes a `worktreeNotice`. Wait for pending delivery instead of resending. Check `git worktree list` and `git branch --list 'agent-*'` before any manual cleanup.
+- **Progress:** `/summary` lists subtasks by first dispatch, oldest first. Select with `Alt+↑`/`Alt+↓`, open with `Alt+Enter`, return with `Alt+↑`. Press `→` on the parent to answer, or use the Web reply control. Archived tasks can still appear under pending requests.
+- **Verify:** Completion and failure reports are automatic. Late reports don't wake stopped parents; crashes may lose reports. Idle doesn't mean success. [Dispatch and interruption](architecture.md#subagent-ownership)
+- **Reuse:** Keep children available. Consider `archive_subagent` only for settled direct children once all work and follow-ups are done. Running tasks, pending requests, and unresolved deliveries stay visible even when archived. [Restore](#archiving-and-deletion) before reuse.
+- **Separate worktrees:** Start at `HEAD` without uncommitted changes. Failed dispatches don't clean up. For pending, failed, or uncertain initial delivery, `create_subagent` includes `worktreeNotice`. Wait rather than resend. Check `git worktree list` and `git branch --list 'agent-*'` before cleanup.
 
 ### Archiving and deletion
 
-**Use `/archive` to hide a session** without losing history, children, or worktrees. In `/resume` → Archived, `Enter` restores and opens; `Ctrl+R` only restores.
+**`/archive` hides sessions** but keeps history, children, and worktrees. In `/resume` → Archived, `Enter` restores and opens; `Ctrl+R` only restores.
 
-`/delete` **permanently removes native history**. Stop related tasks and check the confirmation:
+`/delete` **permanently removes native history**. Stop related tasks and check the scope:
 
-- Deleting a parent includes direct children (even archived ones), related native subthreads, and listed exclusive child worktrees, not ordinary forks.
-- Delete worktree is unchecked by default for the current session. Removal loses **uncommitted changes and untracked files** but keeps the branch. Shared or unverified directories are skipped. Removal failure doesn't restore sessions.
-- Clear on the Web deletes eligible archived sessions **across all projects**, even outside the filter. It doesn't remove worktrees.
-- If uncertain, check native history instead of retrying. Antigravity CLI may also delete derived sessions. Unknown results block writes and deletion. Restarting `mogud` after tasks finish only lifts the block; it neither retries nor confirms deletion. [Deletion rules](protocol.md#renaming-deleting-and-hiding-sessions)
+- Deleting a parent includes direct children (even archived), related native subthreads, and listed exclusive child worktrees, not ordinary forks.
+- Removing the current worktree is opt-in. It **loses uncommitted changes and untracked files** but keeps the branch. Shared or unverified directories are skipped. Removal failure doesn't restore sessions.
+- Web Clear deletes eligible archives **across all projects**, even outside the filter, without removing worktrees.
+- If uncertain, check native history rather than retry. Antigravity CLI may also delete derived sessions and blocks writes and deletion on unknown outcomes. Restarting `mogud` after tasks finish only lifts the block; it neither retries nor confirms deletion. [Rules](protocol.md#renaming-deleting-and-hiding-sessions)
 
 ### Client settings
 
 <a id="client-configuration-tuijson"></a>
 
-In the terminal, open `/setting` and switch groups with `Tab` / `Shift+Tab` or by clicking a group. Use `↑` / `↓` to select an item, `Enter` to open or apply it, and `Esc` to go back. In a detail view, click the current group or the selected item in the left column to go back one level, or click another item to open it directly.
-
-In **Subagents**, use the arrow keys or click to focus **Name** or **Description** and start typing. In the description, `Enter` inserts a line break and `Ctrl+S` moves to the next field. Moving between fields keeps your draft. Only **Save** writes your changes.
-
-Appearance and keys affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
+- In `/setting`, switch groups with `Tab` / `Shift+Tab` or a click. `↑` / `↓` selects, `Enter` opens or applies, `Esc` goes back. Click the current group or selected item to go back, or another item to switch.
+- In Subagents, focus Name or Description to type. In Description, `Enter` adds a line and `Ctrl+S` moves on. Switching keeps the draft; only Save writes it.
+- Appearance and keys affect only local [`tui.json`](configuration.md#tuijson) or the current browser. [Shared settings](configuration.md#where-and-when-settings-apply) and `/reload` affect the **current chat host**. Check it before saving.
 
 ### Key bindings
 

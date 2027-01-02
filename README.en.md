@@ -3,9 +3,9 @@
 [![CI](https://github.com/yaocccc/mogu/actions/workflows/ci.yml/badge.svg)](https://github.com/yaocccc/mogu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Quick start](#build-and-run) · [Documentation](#documentation) · [简体中文](README.md)
+[Quick start](#install-and-run) · [Documentation](#documentation) · [简体中文](README.md)
 
-Ask Codex to run tests on your computer, close the terminal, then check the results and answer questions on your phone. Mogu's background service `mogud` runs [Pi](https://pi.dev/), Codex, or Antigravity CLI on your machine. Keep it running to continue the same session in a terminal or browser.
+Run [Pi](https://pi.dev/), Codex, or Antigravity CLI on your computer. Pick up the same session in a terminal, a browser, or on your phone.
 
 <a id="demo"></a>
 
@@ -14,52 +14,38 @@ Ask Codex to run tests on your computer, close the terminal, then check the resu
 [15-second demo](docs/media/mogu.mp4) (English, simulated session)
 
 <a id="requirements"></a>
+<a id="build-and-run"></a>
 
-## Build and run
+## Install and run
 
-Tested on Linux only. **Install a release** with Go 1.26+; no clone or Node.js needed:
+**Linux x86_64 (amd64):** Download `mogud` for the service and Web client. Add `mogu` for the terminal. No Go required. [Android APK](web/README.md#android-apk)
 
-```sh
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-```
-
-`@latest` prefers the highest stable version tag. Go installs of **v0.5.0 and earlier** omit Web. Later releases embed Web by default; for a terminal-only setup, add `-tags noweb` after `go install`. Add `$GOBIN` (default `$(go env GOPATH)/bin`) to `PATH` and omit `bin/` below. Use the same version for both programs.
-
-<details>
-<summary>Build the latest Web client from source or try Mogu without an account</summary>
-
-Also install Git, Bash, and Make:
+Download the [latest release](https://github.com/yaocccc/mogu/releases/latest). When upgrading, [stop writes and back up first](docs/configuration.md#backup-and-restore). Use the same version for both programs. If you get a 404, use the [older archive commands](docs/configuration.md#older-linux-archives).
 
 ```sh
-git clone https://github.com/yaocccc/mogu.git
-cd mogu
+url=https://github.com/yaocccc/mogu/releases/latest/download
+mkdir -p bin
+curl -fL "$url/mogud" -o bin/mogud && chmod +x bin/mogud
+curl -fL "$url/mogu" -o bin/mogu && chmod +x bin/mogu
 ```
 
-- **Try it without an account:** Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account), send `hello`, and exit with `/quit`. The simulation also needs Python 3.9+ and Linux with pidfd support.
-- **Build from source:** Install [Node.js and npm](docs/testing.md#web-tests-and-e2e). Run `make build` to get `bin/mogud` with the Web client and `bin/mogu` for the terminal.
-
-</details>
-
-**Upgrading?** [Stop writes and back up both Mogu state and native history](docs/configuration.md#backup-and-restore) before starting. Older indexes may be rebuilt.
-
-**Terminal 1: Start the service.** Sign in to one tool and check that `pi`, `codex`, or `agy` can reply on its own. On first use, run `bin/mogud init`, choose the tool, and confirm with `y`. Already configured? [Check the backend list](docs/configuration.md#choosing-backends) instead. Omitting it enables Pi by default.
+**Terminal 1: Start the service.** Make sure you can sign in and get a reply from `pi`, `codex`, or `agy` on its own. First run: use `bin/mogud init` to choose a tool and confirm with `y`. Already configured? [Check your backends](docs/configuration.md#choosing-backends).
 
 <a id="security-and-data"></a>
 
-On a shared host, [require Web pairing](docs/configuration.md#pairing-and-remote-access) first. By default, other local users and people reaching the loopback port through forwarding can also act with the service account's permissions.
+> On a shared host, [require Web pairing](docs/configuration.md#pairing-and-remote-access) first. By default, other local users and anyone who can reach the loopback address via port forwarding can act as the service account.
 
 ```sh
 bin/mogud doctor && bin/mogud
 ```
 
-**Terminal 2: Open a session.** Leave terminal 1 running. From the same repository directory, run:
+**Start a chat.** Leave the service running. Open the Web URL it prints, or run this in a second terminal from the same directory:
 
 ```sh
 bin/mogu --check && bin/mogu
 ```
 
-Or open the printed Web address. Check the chat host, choose a model with `/model`, and send “Just say hello without using tools” (charges may apply). Exit the terminal client with `/quit`, then reopen it and use `/resume` to find the session. To stop the service, press `Ctrl+C` in terminal 1. [No reply?](docs/configuration.md#troubleshooting)
+Check the host, choose a model with `/model`, and send a message (charges may apply). `/quit` closes the client. Reopen it and use `/resume` to continue. To stop the service, press `Ctrl+C` in terminal 1. [Troubleshooting](docs/configuration.md#troubleshooting)
 
 ## Documentation
 

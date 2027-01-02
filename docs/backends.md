@@ -2,34 +2,50 @@
 
 ## 简体中文
 
-[English](#english) · [文档](../README.md#文档) · [架构](architecture.md) · [测试](testing.md)
+[English](#english) · [文档](../README.md#文档) · [接入检查单](#新增后端检查单) · [接口](#核心接口) · [工厂](#工厂注册与发现) · [参考实现](#参考实现picodex-与-antigravity-cli) · [测试](#一致性测试)
 
-只需启用现有后端请看[选择后端](configuration.md#选择后端)。本页说明如何开发和维护 `mogud` 的后端适配器；改动派发、结算或回收前，先读[会话模型与投递账本](architecture.md#会话模型与投递账本)。
+只需使用现有工具？看[选择后端](configuration.md#选择后端)。改派发、结算或回收前先读[会话模型与投递账本](architecture.md#会话模型与投递账本)。
 
 ### 同级后端模型
 
-- **同级目录。** 所有生产后端（`pi`、`codex`、`agy` 及未来适配器）都在 `internal/daemon/backend/` 下实现同一中性契约；假驱动（[fake.go](../internal/daemon/driver/drivertest/fake.go)、[fake_rpc.py](../tests/fake_rpc.py)、[fake_codex_app_server.py](../tests/fake_codex_app_server.py)、[fake_agy_acp.py](../tests/fake_agy_acp.py)、[fake_daemon_blank.py](../tests/fake_daemon_blank.py)）仅用于测试，绝不注册到生产。
-- **能力驱动与自动边界门禁。** daemon 核心（`backend/` 外）、终端（TUI）和 Web 只按 `driver.Capabilities`、`Factory.Projection`、`Factory.Storage` 及可选接口判断能力，绝不硬编码后端 kind 或模型提供方名称。该隔离由 [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go)、[backend_test.go](../internal/archtest/backend_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 强制校验（完整规则见[模块与依赖边界](architecture.md#模块与依赖边界)）。
+`pi`、`codex`、`agy` 与新增适配器都在 `internal/daemon/backend/`。服务核心、终端和 Web 只看 `driver.Capabilities`、`Factory.Projection`、`Factory.Storage` 和可选接口，不特判后端或提供方。[架构守卫](architecture.md#模块与依赖边界)强制检查。[假驱动](testing.md#沙箱隔离)不注册到生产。
+
+### 新增后端检查单
+
+1. 在 `internal/daemon/backend/<kind>/` 实现 `driver.Driver`、`driver.Binding`，声明 `driver.Capabilities` 和 `driver.ExecutionPolicy`。只实现有可靠证据的可选能力，在 `capabilities.go` 加 `var _ driver.<Interface> = ...` 编译期断言。
+2. 在同级 `<kind>.go` [注册工厂](#工厂注册与发现)。不要设 `Implicit: true`。存储写权限只授予具体驱动指针。
+3. 加 `internal/daemon/backend/tooldefs/<kind>/tools.json` 让[工具视图](tool-views.md)识别后端。`server/tool` 寻址设 `{"qualifiedNames":true}`。内置 `@host` 模板用 `card-*.json`。
+4. 原生问卷映射到 `questionnaire.Form`。如需本机 MCP，通过 [`OpenRequest.IssueMCP`](../internal/daemon/mcp.go) 和 `questionnaire.Inbox` 接入 `writerMCP`。遵守 `OpenRequest.DisabledTools`，启动失败、退出或 `Close()` 时撤权。
+5. 验证 `mogud.json` 的 `"driver": "<kind>"`、实例参数及 `mogud doctor`。复用已有能力时不用改核心或客户端。
+6. 在 `tests/` 加隔离假进程，适配包运行 [`drivertest.RunContract`](#一致性测试)。
 
 ### 核心接口
 
-每个适配器必须实现 [driver.go](../internal/daemon/driver/driver.go) 中的两个接口：
+[`driver.go`](../internal/daemon/driver/driver.go) 定义两个必需接口：
 
-- **`driver.Driver`**：内嵌 `driver.HistoryReader`（`ReadHistory`），并实现 `Namespace`（稳定非空的原生存储作用域）、`Models`（冷态 `[]driver.RouteModel`）、`Discover`、`Open`。
-- **`driver.Binding`**：代表单个活跃写者代次，提供 `Source()`（`{Key, Epoch}`，含 `driver.NativeKey` 与单调绑定代次）、`Send(ctx, Input) (Receipt, error)`、`Stop(ctx)`、`Events() <-chan Event` 与 `Close()`。
+| 接口 | 方法 |
+| --- | --- |
+| `driver.Driver` | 内嵌 `driver.HistoryReader`（`ReadHistory`）。`Namespace` 返回稳定非空存储作用域，`Models` 返回冷态 `[]driver.RouteModel`，另实现 `Discover` 和 `Open` |
+| `driver.Binding` | 一个活跃写者代次。`Source()` 返回 `{Key, Epoch}`（`driver.NativeKey` 与递增代次）；另有 `Send(ctx, Input) (Receipt, error)`、`Stop(ctx)`、`Events() <-chan Event`、`Close()` |
 
-任何实现都必须满足六条不变量：
+**读写边界**
 
-1. **冷读不获取写者。** `ReadHistory`、`Discover`、`Models` 严格只读，不得启动/恢复写者、修改原生存储或依赖活跃绑定。
-2. **准确报告投递证据（`Receipt.State`、`Disposition`、`TurnID`）。**
-   - `Send` 须区分 `Accepted` / `Rejected` / `NotWritten` / `Unknown` 以及 `Disposition` 的 `Started` / `Handled`。
-   - `Accepted` + `Started` 时，有键后端（默认 `ExecutionPolicy{UnkeyedTurns: false}`）须返回非空 `Receipt.TurnID`（通过 `driver.ValidReceiptToken` 校验：≤ 1024 ASCII 字节，字母/数字/`_:-./+@=`）并在 `TurnEnded.TurnID` 一致关联；仅声明 `UnkeyedTurns: true` 且实现 `driver.IdleChecker` 的无键后端可省略 `TurnID`。证据缺失或不可入账时，控制器失败封闭降级为 `Unknown`（`driver.ErrDeliveryUnknown`）。
-   - 意外的排队确认按 `Unknown` 处理，不重发、不按文本匹配，保留旧账本围栏。超时、取消或传输错误均不证明未写入，结果不明必返 `Unknown`（包装 `driver.ErrDeliveryUnknown`），绝不返 `NotWritten` 或自动重发。`Open` 只有在明确证明尚未尝试原生创建时才返回 `driver.ErrCreateNotWritten`。
-3. **校验设置、禁止静默降级。** 写入提示词前核验模型、提供方、思考档位、速度档位与图片能力（通过后调用 `Input.ConfirmSettings`），不满足则在写入前拒绝并返回 `NotWritten`。Pi 调用原生设置器前先落盘 `-1` 围栏，回读核对后再按确切 `driver.NativeKey` 确认；恢复时复核原生身份与设置漂移，不以客户端偏好为证。
-4. **幂等 `Close()` 与清理围栏。** 关闭须中断阻塞调用并结束 `Events()`。仅 `nil` 或精确的 `driver.ErrUnconfirmedExit` 证明已回收；后者不证明存储可信。其他错误（包括包装或合并的错误）须保留写者槽，允许重试清理，不能重复执行逻辑关闭或释放替代写者。见 [controller.go](../internal/daemon/execution/controller.go) 和 [binding_close.go](../internal/daemon/binding_close.go)。
-   - `Open` 失败时由适配器先尝试清理。仅清理未完成时同时返回绑定与错误，交由调用方重试 `Close`，不得再发送。只在身份经核验后提供 `Source.Key`；身份不明时按实例隔离。
-5. **归属类型化事件与结构化终态。** 每条 `driver.Event` 须带固定 `Source`（`{Key, Epoch}`）和单调 `Seq`。`driver.TurnEnded` 通过 `Event.Outcome`（`driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或证据不足时的 `driver.NoTurnEvidence`）报告终态；`Event.Text` 仅作展示诊断，缺少证据时账本保持 `accepted` / `terminal_unknown` 不虚构成功。`DisplayUpdate` 仅含投影后的原生归属字段，不透传原始帧、无归属回显、累加 Token 增量或图片本地路径（仅限校验后内联数据）；`Live`/`State` 是展示快照，不是回执。
-6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 的 `execution.Session.Actions(driver.Capabilities)` 将工厂上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；缺任一侧即不启用。各后端运行中原生注入方式见[路由提交](protocol.md#路由提交)。
+- `ReadHistory`、`Discover`、`Models` 不启动、恢复或依赖写者，不改原生存储。`Open` 仅在确定从未尝试创建时返回 `driver.ErrCreateNotWritten`。
+- 写前核验提供方、模型、思考、速度与图片能力。通过才调用 `Input.ConfirmSettings`，不满足返回 `NotWritten`，不降级。Pi 调设置器前先落 `-1` 围栏，回读后按确切 `driver.NativeKey` 确认。恢复须核对身份和设置漂移，不采信客户端偏好。
+
+**投递证据**
+
+- `Receipt.State` 区分 `Accepted`、`Rejected`、`NotWritten`、`Unknown`；`Disposition` 区分 `Started` 和 `Handled`。超时、取消、传输错误或意外排队不能证明没写。证据不足返 `Unknown`，包装 `driver.ErrDeliveryUnknown`。保留围栏，不按文本猜测或重发。
+- `Accepted` + `Started` 时默认 `ExecutionPolicy{UnkeyedTurns: false}`。`Receipt.TurnID` 非空，须通过 `driver.ValidReceiptToken`（≤1024 ASCII 字节，字母、数字或 `_:-./+@=`），匹配 `TurnEnded.TurnID`。仅 `UnkeyedTurns: true` 且实现 `driver.IdleChecker` 可省略。证据无法入账时控制器按 `Unknown` 处理。
+
+**事件和关闭**
+
+- `driver.Event` 带固定 `Source` 和严格递增 `Seq`。`driver.TurnEnded` 的 `Event.Outcome` 取 `driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或 `driver.NoTurnEvidence`。`Event.Text` 只作诊断；缺证据保持 `accepted` / `terminal_unknown`。
+- `DisplayUpdate` 只用归属明确的原生投影，不传原始帧、不明回显、累加 Token 增量或本机路径。图片只用经验证的内联数据。`Live` / `State` 不是回执。
+- `Open` 失败先清理。清理未完成才同时返回绑定和错误，只能重试 `Close`，不得发送。核验后才提供 `Source.Key`，身份不明按实例隔离。
+- [`Close()`](../internal/daemon/binding_close.go) 幂等，中断阻塞调用并关闭 `Events()`。只有 `nil` 或精确的 `driver.ErrUnconfirmedExit` 证明已回收，后者不证明存储可信。其他错误（含包装或合并）保留写者槽，允许重试清理，不重复逻辑关闭或释放替代写者。
+
+[`execution.Session.Actions(driver.Capabilities)`](../internal/daemon/execution/controller.go) 取[工厂声明](../internal/daemon/driver/registry.go)与活跃绑定接口的交集。运行中注入见[路由提交](protocol.md#路由提交)。
 
 ### 可选能力接口
 
@@ -95,63 +111,88 @@
 
 #### 存储角色
 
-存储写权限必须在装配层经 `Factory.Storage`（[factory.go](../internal/daemon/backend/factory.go)）显式授予，且回调只匹配具体驱动指针（如 `*pi.Driver`、`*codex.Driver`），防止外层包装通过方法提升拿到写权限：
+[`Factory.Storage`](../internal/daemon/backend/factory.go) 仅匹配具体指针（如 `*pi.Driver`、`*codex.Driver`），包装类型不能靠方法提升获得写权限。[装配层](../internal/daemon/backends.go)分两种授权：
 
-- **`Storage.Files` -> `nativeFileStore`**（[logical_alias.go](../internal/daemon/logical_alias.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `fileStore` 授予，向 Pi 开放单文件历史与变更权限。
-- **`Storage.Deletion` -> `nativeDeleter`**（[logical_delete.go](../internal/daemon/logical_delete.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `deletionStore` 授予，向 Codex 开放线程及子线程删除，向 Antigravity CLI 开放按完整会话 ID 清理。
+- `fileStore`：[`Storage.Files` → `nativeFileStore`](../internal/daemon/logical_alias.go)，Pi 单文件读取与变更。
+- `deletionStore`：[`Storage.Deletion` → `nativeDeleter`](../internal/daemon/logical_delete.go)，Codex 删除线程和子线程，Antigravity CLI 按完整会话 ID 清理。
 
 ### 工厂注册与发现
 
-- **关键文件名约定：** 每个链接后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go`、`*_test.go`）自动发现全部 kind。文件名与工厂一一对应；共享代码放在子包，不增加无对应工厂的根级文件。
-- **工厂契约（[factory.go](../internal/daemon/backend/factory.go)）：** 声明 `Kind`、`Name`、`Implicit`、`Detect`、`Capabilities`、`Projection`、`Index`、`Tools`、`CustomNames`、`ToolHook`、`Check` 及包内 `args`/`configure`/`storage`。`configure` 接收 `backend.Options` 返回 `backend.Result`，只做本地路径校验与内存构造，不探测远端、不启写者。`backend.IndexFormat()`（[index.go](../internal/daemon/backend/index.go)）汇总所有 `Factory.Index`（[index.go](../internal/daemon/driver/index.go) 的 `driver.IndexPolicy`：`LocatorPolicy`、`NativeMutation`、`MissingDeletion`、`IdleEvidence`）生成 `driver.IndexFormat`。
-- **投影标志（`Factory.Projection`）：** 离线时描述历史与事件形态，绝不授权打开、写入或结算：`RecordedContext` 对照完整原生分支核验上下文用量；`EventualHistory` 表示冷读元数据可滞后于写者稳定游标；`LiveContext` 表示上下文用量仅来自活跃 Token 观测；`TurnProgress` 按带键事件而非原生帧推导运行进度；`FirstCallKnown` 仅在受理一轮即能确认首次模型调用时设置（不把工具或用量更新计为调用）。
-- **自动发现与覆盖（[backends.go](../internal/daemon/backends.go)）：** [mogud.json](configuration.md#服务端配置mogudjson) 省略 `backends` 时启用唯一 `Implicit: true` 的工厂（`pi`），并在 `--auto-backends` 为真（默认）时加入 `Detect()` 返回 `true` 且配置正常、`Health == driver.Ready`、规范化 `Root` 不冲突的可选工厂；显式配置 `backends`（含 `[]`）即关闭自动发现。`--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR`、`--backend-arg ID=VALUE` 只覆盖已启用实例，不参与发现。`Factory.Check` 供 `mogud doctor` 只读自检。隐式启用与自动发现都不指定草稿模型，客户端按目录顺序选可用回退模型。
-- **按实例工具开关（[backend_tools.go](../internal/daemon/backend_tools.go)）：** `Factory.Tools` 驱动 `backend.tools` 与 `backend.setToolDisabled`，按 `(instanceId, kind)` 持久化到 `backend-tools.json`；开启 `Factory.CustomNames` 后 `Tools` 仅作建议，接受任意合法名。可选 `Factory.ToolHook` 管理原生 Hook（每次读设置仅检查共享文件一次；未就绪时可编辑项放 `pending`、顶层保持只读；启动写者前再核验，仅就绪时传禁用列表；仅显式确认的 `backend.setToolHook` 可改写原生文件，路径/模板/备份/冲突校验归适配器）。打开写者前快照写入 `OpenRequest.DisabledTools`。
+**一个文件一个工厂。** 在 `internal/daemon/backend/<kind>.go` 的 `init()` 调用 `register(Factory{...})`。测试扫描 `internal/daemon/backend/*.go`，排除 `factory.go`、`index.go`、`*_test.go`。共享代码放子包。见[工厂测试](../internal/daemon/backend/factory_test.go)。
+
+| [工厂字段](../internal/daemon/backend/factory.go) | 职责 |
+| --- | --- |
+| `Kind`、`Name`、`Implicit`、`Detect`、`Check` | 注册、发现和 `mogud doctor` 只读检查 |
+| `Capabilities`、`Projection`、`Index` | 能力、展示和索引策略。`backend.IndexFormat()` [汇总](../internal/daemon/backend/index.go)每个 `Factory.Index` 的 [`driver.IndexPolicy`](../internal/daemon/driver/index.go)（`LocatorPolicy`、`NativeMutation`、`MissingDeletion`、`IdleEvidence`）生成 `driver.IndexFormat` |
+| `Tools`、`CustomNames`、`ToolHook` | 内置工具、自定义名称、可选原生 Hook |
+| `args`、`configure`、`storage` | `configure` 从 `backend.Options` 得到 `backend.Result`。只查本地路径和构造内存对象，不探测远端、不开写者 |
+
+**`Factory.Projection` 只描述展示，不授权打开、写入或结算：**
+
+- `RecordedContext` 按完整原生分支核验用量；`EventualHistory` 允许冷读元数据落后稳定游标；`LiveContext` 仅用活跃 Token 观测。
+- `TurnProgress` 按带键事件推导进度；只有受理即能确认首次模型调用时才设 `FirstCallKnown`，工具或用量更新不算调用。
+
+**[发现](../internal/daemon/backends.go)：** [配置](configuration.md#服务端配置mogudjson)省略 `backends` 时启用唯一隐式工厂 `pi`。默认 `--auto-backends` 还加入 `Detect()` 为真、配置成功、`Health == driver.Ready` 且规范 `Root` 不冲突的实例。显式列表（含 `[]`）关闭发现。`--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR`、`--backend-arg ID=VALUE` 只覆盖已启用项。发现不选模型，客户端按目录顺序回退。
+
+**[工具开关](../internal/daemon/backend_tools.go)：** `Factory.Tools` 驱动 `backend.tools`、`backend.setToolDisabled`，按 `(instanceId, kind)` 写 `backend-tools.json`。启用 `Factory.CustomNames` 后列表只作建议。`Factory.ToolHook` 每次读设置只检查一次共享文件；未就绪时可编辑项放 `pending`，顶层只读。开写者前复核，就绪才传 `OpenRequest.DisabledTools`。只有明确确认的 `backend.setToolHook` 可改原生文件，适配器负责路径、模板、备份和冲突检查。
 
 ### 参考实现（Pi、Codex 与 Antigravity CLI）
 
-| 维度 | Pi（[pi.go](../internal/daemon/backend/pi.go)、`backend/pi/`） | Codex（[codex.go](../internal/daemon/backend/codex.go)、`backend/codex/`） | Antigravity CLI（[agy.go](../internal/daemon/backend/agy.go)、`backend/agy/`） |
-| --- | --- | --- | --- |
-| 存储与索引 | 单文件 JSONL；`Storage.Files: true`；`driver.BranchEvidence`；`Projection{RecordedContext: true}` | App Server stdio JSON-RPC；`Storage.Deletion: true`；`driver.ReceiptEvidence`；`Projection{EventualHistory: true, LiveContext: true, TurnProgress: true, FirstCallKnown: true}` | `Storage.Deletion: true` 仅经 `agy conversations clean`；只读 SQLite + Protobuf 及 `brain/<id>/.user_uploaded/` 光栅图（`backend/agy/store/`，仅限 `antigravity-cli`）；`Detect` 要求 `agy` 与 CLI 目录存在；`Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}` |
-| 进程模型 | 每写者一个受监管 RPC 进程；冷读直接解析 JSONL | 每会话专用写者子进程；冷读用 30s 短命元数据子进程（[driver.go](../internal/daemon/backend/codex/driver.go)） | 每会话专用 `agy acp` 子进程 + `driver.RequestRunner`；冷 `Models` 调 `agy models`，冷历史直读 SQLite |
-| 进程清理 | Linux 独立 child subreaper（`/proc/self/exe`、`argv[0] = "mogud-pi-reaper"`、`PR_SET_CHILD_SUBREAPER`），stdio 直连 `mogud`（[supervisor_linux.go](../internal/daemon/backend/pi/runtime/supervisor_linux.go)） | `Setpgid: true` + `procutil` 的 `waitid(WNOWAIT)` / 进程组 `SIGKILL`（[procutil.go](../internal/daemon/backend/procutil/procutil.go)、[proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go)、[observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)）；`BackgroundIdle` 查 `thread/loaded/list`（[binding.go](../internal/daemon/backend/codex/binding.go)） | `Setpgid: true` + `procutil`（[client.go](../internal/daemon/backend/agy/client.go)、[binding.go](../internal/daemon/backend/agy/binding.go)）、`EOF: driver.FencedReleaseOnEOF`、`FenceCleanupFailure: true`，关闭前尽力 `session/close` 刷盘，`BackgroundIdle` 查 SQLite `not_fully_idle` |
-| 工具开关与审批 | `CustomNames: true`；白名单 `StartupArgs` 合并 `--exclude-tools` / `-xt` 与 `OpenRequest.DisabledTools`（[args.go](../internal/daemon/backend/pi/args.go)） | 5 个原生开关（`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`，[capabilities.go](../internal/daemon/backend/codex/capabilities.go)）；内置 `@host` 协作卡片（[card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | `CustomNames: true`；[可选工具 Hook](configuration.md#antigravity-cli-工具开关) 通过 `MOGU_AGY_DISABLED_TOOLS` 传精确名；白名单 `StartupArgs`（`--disable-telemetry`、`--sandbox`，[args.go](../internal/daemon/backend/agy/args.go)）；仅放行一次性审批（`allow_once`/`reject_once`，验 `sessionId` 与过滤前 `optionId` 唯一性，仅活跃轮次单一 `allow_once` + `toolCallId` 置 `CanApproveOnce: true`，经 `DirectoryTrustScope` 接入分级与会话信任） |
-| 问卷（`ask_question`） | 临时 `--extension` + `0600` `connection.json` 接回环 MCP，退出删临时目录（[mcp.go](../internal/daemon/backend/pi/mcp.go)） | 原生 `item/tool/requestUserInput`（[questions.go](../internal/daemon/backend/codex/questions.go)）+ 临时 `"mogu_<rand>"` stdio MCP 配置与审批围栏（[mcp.go](../internal/daemon/backend/codex/mcp.go)）；细节见[各后端问卷接入方式](architecture.md#各后端问卷接入方式) | 原生 ACP `elicitation/create`（`mode: "form"`，固定 `mcpServers: []`，绝不调 `OpenRequest.IssueMCP`，[elicitation.go](../internal/daemon/backend/agy/elicitation.go)） |
+#### Pi 适配器
 
-实现要点与边界经验：
+[`pi.go`](../internal/daemon/backend/pi.go) · [`backend/pi/`](../internal/daemon/backend/pi/)
 
-- **后代进程收割边界。** 不要把 `mogud` 本身设为 subreaper（Pi 在 Linux 上按写者隔离）。经 `procutil` 用 `waitid(WNOWAIT)` 可避免被继承 stdout 的后台进程阻塞，但在回收组长前发送进程组 `SIGKILL` 无法覆盖已脱离该组的后代。短命命令用 `procutil.RunGroup`；`WaitDelay` 只限管道排空时间，不限后代寿命。
-- **凭据与审批隔离。** MCP 凭据绝不放进 argv、环境变量或持久配置（Pi 用临时 `0600` `connection.json`，Codex 仅经私有 stdio `thread/start`/`thread/resume` 下发）；Codex MCP 审批框须保持 `CanApproveOnce: false` 且回复省略 `_meta`；信任设置绝不代答任何后端普通问卷（详见[各后端问卷接入方式](architecture.md#各后端问卷接入方式)）。
-- **滞后回读不重试 `Send`。** `Projection{EventualHistory: true}` 下用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
-- **Antigravity CLI 用量与冷标题边界。** 1.6.4 的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 的 `result.usage` 上报同一请求累计用量：仅采纳 `cachedWriteTokens` 为零或缺失且满足 `totalTokens = inputTokens + cachedReadTokens + outputTokens` 的快照，不把 `thoughtTokens` 重复计入输出，`used`/`size` 仅用于上下文；二次发送无法原子核对目标轮次。冷标题在启动列表仅查内存缓存，未命中时后台只读核对身份与工作目录，按原生标题 -> 前 32 步首条用户输入（载荷 ≤ 64 KiB）-> 原生预览的顺序回退；身份未核实或元数据字段超 1 MiB 返回空，完成后发 `sessions.changed` 刷新，不启写者、不落索引。
+- 单文件 JSONL 冷读。`Storage.Files: true`、`driver.BranchEvidence`、`Projection{RecordedContext: true}`。
+- 每写者一个 RPC 进程。Linux [专属 subreaper](../internal/daemon/backend/pi/runtime/supervisor_linux.go) 用 `/proc/self/exe`、`argv[0] = "mogud-pi-reaper"`、`PR_SET_CHILD_SUBREAPER`，stdio 直连 `mogud`。不要让服务本身当 subreaper。
+- `CustomNames: true`。[`StartupArgs` 允许列表](../internal/daemon/backend/pi/args.go)合并 `--exclude-tools` / `-xt` 和 `OpenRequest.DisabledTools`。[`ask_question`](../internal/daemon/backend/pi/mcp.go) 用临时 `--extension` 和 `0600` `connection.json`，退出删除。
+
+#### Codex 适配器
+
+[`codex.go`](../internal/daemon/backend/codex.go) · [`backend/codex/`](../internal/daemon/backend/codex/)
+
+- 每会话专用 App Server stdio JSON-RPC 写者，[冷读元数据进程](../internal/daemon/backend/codex/driver.go)限 30 秒。`Storage.Deletion: true`、`driver.ReceiptEvidence`、`Projection{EventualHistory: true, LiveContext: true, TurnProgress: true, FirstCallKnown: true}`。
+- `Setpgid: true` + `procutil`。[`BackgroundIdle`](../internal/daemon/backend/codex/binding.go) 查 `thread/loaded/list`。
+- [工具开关](../internal/daemon/backend/codex/capabilities.go)：`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`。内置 `@host` [协作卡片](../internal/daemon/backend/tooldefs/codex/card-collab.json)。
+- [原生问卷](../internal/daemon/backend/codex/questions.go)用 `item/tool/requestUserInput`。[MCP](../internal/daemon/backend/codex/mcp.go) 仅经私有 stdio 的 `thread/start` / `thread/resume` 下发临时 `"mogu_<rand>"`。`CanApproveOnce: false`，回复省略 `_meta`，禁止持久授权。
+
+#### Antigravity CLI 适配器
+
+[`agy.go`](../internal/daemon/backend/agy.go) · [`backend/agy/`](../internal/daemon/backend/agy/)
+
+- `Detect` 要求 `agy` 和 `antigravity-cli` 目录存在。[`backend/agy/store/`](../internal/daemon/backend/agy/store/) 只读 SQLite、Protobuf 及 `brain/<id>/.user_uploaded/` 光栅图。`Storage.Deletion: true` 仅用 `agy conversations clean`。`Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}`。
+- 每会话一个 [`agy acp` 进程](../internal/daemon/backend/agy/client.go)和 `driver.RequestRunner`。冷 `Models` 调 `agy models`，不能原子核验二次发送的目标轮次。`Setpgid: true` + `procutil`，`EOF: driver.FencedReleaseOnEOF`、`FenceCleanupFailure: true`。[关闭前](../internal/daemon/backend/agy/binding.go)尽力 `session/close` 刷盘，`BackgroundIdle` 看 SQLite `not_fully_idle`。
+- `CustomNames: true`。[可选 Hook](configuration.md#antigravity-cli-工具开关) 用 `MOGU_AGY_DISABLED_TOOLS` 传精确名。[`StartupArgs`](../internal/daemon/backend/agy/args.go) 允许 `--disable-telemetry`、`--sandbox`。
+- 仅 `allow_once` / `reject_once`，核对 `sessionId` 和过滤前 `optionId` 唯一性。仅活跃轮次单一 `allow_once` + `toolCallId` 置 `CanApproveOnce: true`，按 `DirectoryTrustScope` 接入信任。[原生 ACP](../internal/daemon/backend/agy/elicitation.go) 只用 `elicitation/create` 的 `mode: "form"`。**固定 `mcpServers: []`，不调用 `OpenRequest.IssueMCP`。**
+- 1.6.4 的 `usage_update._meta.antigravity.turnUsage` 和 `session/prompt` 的 `result.usage` 是同请求累计快照。只采纳 `cachedWriteTokens` 为零或缺失且 `totalTokens = inputTokens + cachedReadTokens + outputTokens` 的值。`thoughtTokens` 不重复计入输出，`used` / `size` 只用于上下文。
+- 启动列表标题只看缓存。未命中时后台核实身份和工作目录，依次取原生标题、前 32 步首条用户输入（载荷 ≤64 KiB）、原生预览。身份不明或元数据字段 >1 MiB 返回空。完成发 `sessions.changed`，不启写者、不落索引。
 
 #### 共享适配辅助包
 
-- **`internal/daemon/backend/activity`**（[reader.go](../internal/daemon/backend/activity/reader.go)）：可取消读取器（`Cancellable`）、有界 JSONL 行读取器（`ReadLine`）、校验 inode 的常规文件访问器（`VisitRegular`）。
-- **`internal/daemon/backend/fsutil`**（[root.go](../internal/daemon/backend/fsutil/root.go)、[json.go](../internal/daemon/backend/fsutil/json.go)、[trust_unix.go](../internal/daemon/backend/fsutil/trust_unix.go)）：基于 `os.OpenRoot` 的无符号链接有界读取（`ReadRootFile`）、规范摘要（`CanonicalJSONDigest`、`DigestStrings`）与 Unix 可信根/属主核验（`ResolveTrustedPath`、`CheckTrustedRoot`、`CheckDirOwned`、`CheckRegularOwned`）。
-- **`internal/daemon/backend/procutil`**（[procutil.go](../internal/daemon/backend/procutil/procutil.go)、[proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go)、[observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)）：进程组设置与清理（`SetGroup`、`KillGroup`、[`RunGroup`](../internal/daemon/backend/procutil/run.go)）与主进程退出观测（`ObserveExit`）。
-- **`internal/daemon/backend/questionnaire`**（[form.go](../internal/daemon/backend/questionnaire/form.go)、[questions.go](../internal/daemon/backend/questionnaire/questions.go)）：后端无关多步问卷状态机（`Form`）与写者串行 MCP 问卷泵（`Inbox`）。
-- **`internal/daemon/backend/tooldefs`**（[files.go](../internal/daemon/backend/tooldefs/files.go)）：纯数据内嵌 `*/tools.json` 与 `*/card-*.json`，由 `internal/daemon/toolview` 加载（[defaults.go](../internal/daemon/toolview/defaults.go)）。
+| `internal/daemon/backend/` 下的包 | 用途 |
+| --- | --- |
+| [`activity`](../internal/daemon/backend/activity/reader.go) | `Cancellable` 可取消读取、`ReadLine` 有界 JSONL、`VisitRegular` 验 inode |
+| [`fsutil`](../internal/daemon/backend/fsutil/) | `os.OpenRoot` 下 `ReadRootFile` 有界无符号链接读取；`CanonicalJSONDigest`、`DigestStrings`；`ResolveTrustedPath`、`CheckTrustedRoot`、`CheckDirOwned`、`CheckRegularOwned` 验路径与属主 |
+| [`procutil`](../internal/daemon/backend/procutil/) | `SetGroup`、`KillGroup`、短命命令 [`RunGroup`](../internal/daemon/backend/procutil/run.go)，`ObserveExit` 观察主进程退出 |
+| [`questionnaire`](../internal/daemon/backend/questionnaire/) | `Form` 多步问卷和 `Inbox` 写者串行 MCP 问卷泵 |
+| [`tooldefs`](../internal/daemon/backend/tooldefs/files.go) | 嵌入 `*/tools.json` 与 `*/card-*.json`，由 [`internal/daemon/toolview`](../internal/daemon/toolview/defaults.go) 加载 |
 
-### 新增后端检查单
-
-1. **实现适配包。** 新建 `internal/daemon/backend/<kind>/`，实现 `driver.Driver`、`driver.Binding`、`driver.Capabilities`、`driver.ExecutionPolicy` 及可靠支持的可选接口；在 `capabilities.go` 加编译期断言（`var _ driver.<Interface> = ...`），守住冷读无副作用及 `Receipt.State`、`Input.ConfirmSettings`、`Close()` 不变量。
-2. **注册工厂文件。** 新建 `internal/daemon/backend/<kind>.go`，在 `init()` 中调用 `register(Factory{...})`，配置 `Kind`、`Name`、可选 `Detect`（勿设 `Implicit: true`）、`Check`、`Index`、`Projection`、`Storage`（仅匹配具体驱动指针）与 `Tools`/`CustomNames`。
-3. **补充工具声明。** 新建 `internal/daemon/backend/tooldefs/<kind>/tools.json`（[工具视图](tool-views.md)识别 `<kind>` 必需；`server/tool` 寻址时置 `{"qualifiedNames":true}`）及可选 `card-*.json` `@host` 模板。
-4. **按需接入问卷。** 有原生提问协议则映射到 `questionnaire.Form`；否则按需经 `OpenRequest.IssueMCP`（[mcp.go](../internal/daemon/mcp.go)）与 `questionnaire.Inbox` 接入 `writerMCP`，在启动失败/退出/`Close()` 撤销授权并遵守 `OpenRequest.DisabledTools`。
-5. **核对配置与自检。** 复用现有能力与 `ExecutionPolicy` 时无需改动中立 daemon 核心、终端（TUI）或 Web 生产代码；验证 `mogud.json` 的 `"driver": "<kind>"`、`--backend-bin`/`--backend-root`/`--backend-arg` 与 `mogud doctor`。
-6. **补齐假进程夹具与门禁测试。** 在 `tests/` 加隔离假进程，在 `internal/daemon/backend/<kind>/` 接入 `drivertest.RunContract`，跑通下方验证命令。
+- `waitid(WNOWAIT)` 避免继承 stdout 导致阻塞。组长回收前的进程组 `SIGKILL` 不覆盖离组后代。`WaitDelay` 只限排空管道时间。
+- MCP 凭据不进 argv、环境或持久配置。[信任不代答问卷](architecture.md#各后端问卷接入方式)。
+- `Projection{EventualHistory: true}` 允许用 [`driver.AwaitReadback`](../internal/daemon/driver/readback.go) 重试读取，**不重放 `Send`**。
 
 ### 一致性测试
 
-- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 运行五组中性场景（参考 [codex/contract_test.go](../internal/daemon/backend/codex/contract_test.go)、[agy/contract_test.go](../internal/daemon/backend/agy/contract_test.go)、[pi/driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
-  - `cold-open-send-stop`：校验 `Driver.Namespace` 与键一致；冷读 `ReadHistory` 返回种子叶节点、`Through`、`Fingerprint`；`Resume` 打开保持 `{Key, Epoch}` 并先发 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` / `driver.LiveCatalog` 发送前有效；`Send` / `driver.WriteBarrier.SendWritten` / `driver.RequestRunner.StartRequest`（关 `written`）返 `Accepted` 及合法 `Disposition` 或终态 `Outcome`（`Started` 下有键后端须返非空 `TurnID`，无键后端须实现 `driver.IdleChecker`）；`Stop` 成功，`Close()` 返回前关闭 `Events()`（归属正确、`Seq` 严格单调、`TurnEnded.Outcome` 合法）且幂等。
-  - `create-close`：新建 `Open` 在 `Namespace` 分配非空 `Key.ID` 并先发 `IdentityReady`；`Close()` 幂等且关闭 `Events()`；关闭后发送返错且为 `NotWritten` / `RequestNotWritten`（同时关 `written`），`Stop` 及可选 `ConfirmIdle` / `ReadLiveHistory` / `LiveModels` 均拒绝。
-  - `missing-cold-session`：合法但不存在的键冷读 `ReadHistory` 返回 `driver.ErrNotFound`。
-  - `cold-reads`：`Discover` 分页发现种子会话、`CWD` 与一致 `Namespace`；`Models` 返回非空唯一模型 ID；`ReadHistory` 校验 `Through`/`Fingerprint`（过期或无 `Through` 返 `driver.ErrHistory`）；取消上下文均返 `context.Canceled`。
-  - `write-barrier`：提供可选 `Fixture.HoldAck` 时，`drivertest.VerifyWriteBarrier` 证明阻塞 ACK/终态前已关闭 `written`、期间可执行 `Stop`、放行后返 `Accepted`。
-- **daemon 装配测试：** 用 [fake.go](../internal/daemon/driver/drivertest/fake.go) 内存假驱动测试执行策略、回执、回收与交接，无需真实二进制。
-- **验证命令：** 新增或重命名 kind 后运行以下检查（隔离环境与分层验证见[测试指南](testing.md)）：
+[`drivertest.RunContract(t, fixture)`](../internal/daemon/driver/drivertest/contract.go) 覆盖五组场景。参考 [Codex](../internal/daemon/backend/codex/contract_test.go)、[Antigravity CLI](../internal/daemon/backend/agy/contract_test.go)、[Pi](../internal/daemon/backend/pi/driver_test.go)。
+
+| 场景 | 验证 |
+| --- | --- |
+| `cold-open-send-stop` | `Driver.Namespace` 与键一致；核验种子叶、`Through`、`Fingerprint`。`Resume` 保持 `{Key, Epoch}`，先发 `IdentityReady`。发送前查可选 `driver.IdleChecker`、`driver.LiveHistoryReader`、`driver.LiveCatalog`。验证 `Send` / `driver.WriteBarrier.SendWritten` / `driver.RequestRunner.StartRequest` 的 `written`、`Accepted`、`Disposition`、`TurnID` 或 `Outcome`，以及 `Stop`、事件归属、顺序与幂等关闭 |
+| `create-close` | `Open` 分配非空 `Key.ID`，先发 `IdentityReady`。`Close()` 返回前关闭 `Events()`。再发须报错并返 `NotWritten` / `RequestNotWritten`、关闭 `written`。`Stop`、`ConfirmIdle`、`ReadLiveHistory`、`LiveModels` 也应拒绝 |
+| `missing-cold-session` | 合法但不存在的键返回 `driver.ErrNotFound` |
+| `cold-reads` | `Discover` 分页、`CWD`、`Namespace`、模型 ID 非空且唯一。`ReadHistory` 校验 `Through` / `Fingerprint`，过期或缺 `Through` 返回 `driver.ErrHistory`。取消返回 `context.Canceled` |
+| `write-barrier` | 可选 `Fixture.HoldAck` 下，`drivertest.VerifyWriteBarrier` 验证 ACK / 终态阻塞前已关闭 `written`，期间能 `Stop`，放行返回 `Accepted` |
+
+装配测试用[内存假驱动](../internal/daemon/driver/drivertest/fake.go)覆盖执行、回执、回收与交接。新增或重命名 kind 后按[测试指南](testing.md)验证：
 
 ```sh
 make test PKG=./internal/daemon/backend/...
@@ -162,34 +203,50 @@ make test PKG=./internal/archtest
 ## English
 
 <a id="backend-integration-guide"></a>
-[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Architecture](architecture.md#english) · [Testing](testing.md#english)
+[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Checklist](#adding-a-new-backend) · [Interfaces](#core-interfaces) · [Factory](#factory-and-discovery) · [Examples](#reference-adapters-pi-codex-and-antigravity-cli) · [Tests](#conformance-testing)
 
-Just want to enable an existing backend? See [Choosing backends](configuration.md#choosing-backends). This reference covers developing and maintaining `mogud` backend adapters; before changing dispatch, settlement, or idle release, read [Session model and delivery ledger](architecture.md#session-model-and-delivery-ledger).
+Using an existing tool? See [choosing backends](configuration.md#choosing-backends). Before changing dispatch, settlement, or release, read the [session model and delivery ledger](architecture.md#session-model-and-delivery-ledger).
 
 ### Peer backend model
 
-- **Equal peers under one tree.** Every production adapter (`pi`, `codex`, `agy`, and future backends) implements the same neutral contracts under `internal/daemon/backend/`. Fake drivers ([fake.go](../internal/daemon/driver/drivertest/fake.go), [fake_rpc.py](../tests/fake_rpc.py), [fake_codex_app_server.py](../tests/fake_codex_app_server.py), [fake_agy_acp.py](../tests/fake_agy_acp.py), [fake_daemon_blank.py](../tests/fake_daemon_blank.py)) are test-only and never registered in production.
-- **Capability-driven with automated guards.** Daemon core (`internal/daemon` outside `backend/`), the TUI, and Web branch only on `driver.Capabilities`, `Factory.Projection`, `Factory.Storage`, and optional interfaces — never on backend kind strings or model provider names. Isolation is enforced by [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go), [backend_test.go](../internal/archtest/backend_test.go), and [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) (full rules in [Module boundaries](architecture.md#module-boundaries)).
+`pi`, `codex`, `agy`, and new adapters belong in `internal/daemon/backend/`. The core, terminal, and Web check `driver.Capabilities`, `Factory.Projection`, `Factory.Storage`, and optional interfaces, never backend or provider names. [Architecture tests](architecture.md#module-boundaries) enforce this. Never register [fake drivers](testing.md#sandbox-isolation) in production.
+
+### Adding a new backend
+
+1. In `internal/daemon/backend/<kind>/` implement `driver.Driver` and `driver.Binding`. Declare `driver.Capabilities` and `driver.ExecutionPolicy`. Implement only capabilities with reliable evidence. Add `var _ driver.<Interface> = ...` assertions in `capabilities.go`.
+2. [Register a factory](#factory-and-discovery) in sibling `<kind>.go`. Don't set `Implicit: true`. Grant storage writes only to concrete driver pointers.
+3. Add `internal/daemon/backend/tooldefs/<kind>/tools.json` for [tool views](tool-views.md#english). For `server/tool` addressing use `{"qualifiedNames":true}`. Built-in `@host` templates use `card-*.json`.
+4. Map native questionnaires to `questionnaire.Form`. For local MCP use [`OpenRequest.IssueMCP`](../internal/daemon/mcp.go) and `questionnaire.Inbox` with `writerMCP`. Respect `OpenRequest.DisabledTools`; revoke on failed startup, exit, and `Close()`.
+5. Verify `"driver": "<kind>"` in `mogud.json`, instance flags, and `mogud doctor`. Reusing existing capabilities needs no core or client changes.
+6. Add isolated fake processes in `tests/`. Run [`drivertest.RunContract`](#conformance-testing) in the adapter package.
 
 ### Core interfaces
 
-Every adapter must implement two interfaces from [driver.go](../internal/daemon/driver/driver.go):
+[`driver.go`](../internal/daemon/driver/driver.go) defines two required interfaces:
 
-- **`driver.Driver`**: embeds `driver.HistoryReader` (`ReadHistory`) and adds `Namespace` (stable non-empty native storage scope), `Models` (cold `[]driver.RouteModel`), `Discover`, and `Open`.
-- **`driver.Binding`**: owns one live writer generation and exposes `Source()` (`{Key, Epoch}` with `driver.NativeKey` and monotonic epoch), `Send(ctx, Input) (Receipt, error)`, `Stop(ctx)`, `Events() <-chan Event`, and `Close()`.
+| Interface | Methods |
+| --- | --- |
+| `driver.Driver` | Embeds `driver.HistoryReader` (`ReadHistory`). `Namespace` returns a stable, nonempty storage scope. `Models` returns cold `[]driver.RouteModel`. Also implement `Discover` and `Open` |
+| `driver.Binding` | One active writer generation. `Source()` returns `{Key, Epoch}` (`driver.NativeKey` and increasing epoch). Also `Send(ctx, Input) (Receipt, error)`, `Stop(ctx)`, `Events() <-chan Event`, and `Close()` |
 
-Every implementation must uphold six invariants:
+**Reads and writes**
 
-1. **Cold reads never acquire writers.** `ReadHistory`, `Discover`, and `Models` are strictly read-only and must never start/resume writers, mutate native storage, or depend on a live binding.
-2. **Accurate delivery evidence (`Receipt.State`, `Disposition`, `TurnID`).**
-   - `Send` must distinguish `Accepted` / `Rejected` / `NotWritten` / `Unknown` plus `Disposition` `Started` / `Handled`.
-   - On `Accepted` + `Started`, keyed backends (default `ExecutionPolicy{UnkeyedTurns: false}`) must return a non-empty `Receipt.TurnID` (passing `driver.ValidReceiptToken`: ≤ 1024 ASCII bytes of letters, digits, or `_:-./+@=`) matching `TurnEnded.TurnID`; only unkeyed backends declaring `UnkeyedTurns: true` and implementing `driver.IdleChecker` may omit `TurnID`. Missing or unrecordable correlation evidence is downgraded fail-closed to `Unknown` (`driver.ErrDeliveryUnknown`).
-   - An unexpected queued prompt ACK means `Unknown` — never resend or match by text, and preserve existing ledger fences. Timeouts, cancellations, and transport errors never prove non-delivery: return `Unknown` (wrapping `driver.ErrDeliveryUnknown`), never `NotWritten` and never auto-replay. `Open` may return `driver.ErrCreateNotWritten` only with positive proof that no native creation was attempted.
-3. **Verify settings without silent downgrade.** Verify model, provider, thinking, speed, and image capability before writing a prompt (calling `Input.ConfirmSettings` once verified); reject mismatches before writing with `NotWritten`. Pi persists a `-1` fence before native setters and certifies settings only after checked readback for the exact `driver.NativeKey`; on resume, re-verify native identity and settings drift rather than trusting client preferences.
-4. **Idempotent `Close()` and cleanup fencing.** Unblock pending calls and end `Events()`. Only `nil` or the exact `driver.ErrUnconfirmedExit` proves release; the latter does not certify storage. Any other error, including a wrapped or joined error, retains the slot. Allow cleanup retries without repeating logical shutdown or releasing a replacement writer. See [controller.go](../internal/daemon/execution/controller.go) and [binding_close.go](../internal/daemon/binding_close.go).
-   - On failed `Open`, the adapter first attempts cleanup. Return a binding alongside the error only when the caller still owes a `Close` retry. Never send on that binding. Supply `Source.Key` only for a verified identity; an unknown identity fences the instance.
-5. **Attributed typed events and structured terminal outcomes.** Every `driver.Event` carries fixed `Source` (`{Key, Epoch}`) and monotonic `Seq`. `driver.TurnEnded` reports its verdict via `Event.Outcome` (`driver.TurnCompleted`, `driver.TurnFailed`, `driver.TurnInterrupted`, or `driver.NoTurnEvidence` when evidence is insufficient); `Event.Text` is display/diagnostic only, and missing evidence leaves the ledger at `accepted` / `terminal_unknown` instead of fabricating completion. `DisplayUpdate` contains only projected native-attributed fields — never raw frames, unattributed echoes, additive token deltas, or filesystem image paths (validated inline data only). `Live` and `State` frames are display snapshots, never receipts.
-6. **Live capability intersection.** `execution.Session.Actions(driver.Capabilities)` ([controller.go](../internal/daemon/execution/controller.go)) intersects the factory `driver.Capabilities` ceiling ([registry.go](../internal/daemon/driver/registry.go)) with the interfaces actually implemented by the live `driver.Binding`; omitting either side disables the action. See [Routed submissions](protocol.md#routed-submissions) for per-backend mid-run steering behavior.
+- `ReadHistory`, `Discover`, and `Models` never start, resume, or require a writer or change native storage. `Open` returns `driver.ErrCreateNotWritten` only with proof creation wasn't attempted.
+- Check provider, model, thinking, speed, and image capabilities before writing. Call `Input.ConfirmSettings` only on success. Reject mismatches as `NotWritten` without fallback. Pi persists a `-1` fence before native setters and confirms the exact `driver.NativeKey` after readback. Recovery checks native identity and settings drift, not client preferences.
+
+**Delivery evidence**
+
+- `Receipt.State`: `Accepted`, `Rejected`, `NotWritten`, or `Unknown`. `Disposition`: `Started` or `Handled`. Timeouts, cancellation, transport errors, or unexpected queueing can't prove non-delivery. Return `Unknown` wrapping `driver.ErrDeliveryUnknown` when uncertain. Keep fences. Don't match by text or resend.
+- For `Accepted` + `Started` the default is `ExecutionPolicy{UnkeyedTurns: false}`. Nonempty `Receipt.TurnID` must pass `driver.ValidReceiptToken` (≤1024 ASCII bytes, letters, digits, or `_:-./+@=`) and match `TurnEnded.TurnID`. Omission requires both `UnkeyedTurns: true` and `driver.IdleChecker`. Unrecordable evidence becomes `Unknown`.
+
+**Events and shutdown**
+
+- Each `driver.Event` has fixed `Source` and strictly increasing `Seq`. `driver.TurnEnded` uses `Event.Outcome`: `driver.TurnCompleted`, `driver.TurnFailed`, `driver.TurnInterrupted`, or `driver.NoTurnEvidence`. `Event.Text` is diagnostic only. Missing evidence leaves `accepted` / `terminal_unknown`.
+- `DisplayUpdate` includes attributed native projections only. No raw frames, unattributed echoes, cumulative token deltas, or local image paths. Use validated inline images. `Live` / `State` aren't receipts.
+- Clean up failed `Open` first. Return both binding and error only for incomplete cleanup: retry `Close`, never send. Expose `Source.Key` only after verification. Isolate unknown identity by instance.
+- Idempotent [`Close()`](../internal/daemon/binding_close.go) interrupts blocking calls and closes `Events()`. Only `nil` or exact `driver.ErrUnconfirmedExit` proves release; the latter doesn't prove storage integrity. Other errors (including wrapped or joined) keep the slot. Allow cleanup retries without repeating logical close or releasing a replacement writer.
+
+[`execution.Session.Actions(driver.Capabilities)`](../internal/daemon/execution/controller.go) intersects [factory declarations](../internal/daemon/driver/registry.go) with active binding interfaces. See [routed submissions](protocol.md#routed-submissions) for live injection.
 
 ### Optional capabilities
 
@@ -258,63 +315,88 @@ Set `driver.LiveFrame.WindowStart` to the first possible message ordinal in a ro
 
 #### Storage roles
 
-Storage write authority is **assembly-gated** through `Factory.Storage` ([factory.go](../internal/daemon/backend/factory.go)), matching only the concrete driver pointer (e.g. `*pi.Driver`, `*codex.Driver`) so wrapper structs cannot inherit write authority via promoted methods:
+[`Factory.Storage`](../internal/daemon/backend/factory.go) matches concrete pointers only (e.g. `*pi.Driver`, `*codex.Driver`). Wrappers can't gain write access through method promotion. [Assembly](../internal/daemon/backends.go) grants two roles:
 
-- **`Storage.Files` -> `nativeFileStore`** ([logical_alias.go](../internal/daemon/logical_alias.go)): granted only via `fileStore` in [backends.go](../internal/daemon/backends.go), giving Pi single-file history and file mutation authority.
-- **`Storage.Deletion` -> `nativeDeleter`** ([logical_delete.go](../internal/daemon/logical_delete.go)): granted only via `deletionStore` in [backends.go](../internal/daemon/backends.go), allowing Codex thread/descendant deletion and Antigravity CLI full-ID cleanup.
+- `fileStore`: [`Storage.Files` → `nativeFileStore`](../internal/daemon/logical_alias.go) for Pi single-file reads and changes.
+- `deletionStore`: [`Storage.Deletion` → `nativeDeleter`](../internal/daemon/logical_delete.go) for Codex thread and child deletion or Antigravity CLI cleanup by full session ID.
 
 ### Factory and discovery
 
-- **Filename convention (critical):** Every linked backend **must** live in `internal/daemon/backend/<kind>.go` and call `register(Factory{...})` in `init()`. [factory_test.go](../internal/daemon/backend/factory_test.go), [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go), and [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) scan `internal/daemon/backend/*.go` (excluding `factory.go`, `index.go`, `*_test.go`) to discover kinds automatically. Filenames and factories must match one to one. Put shared code in subpackages, not extra root files.
-- **Factory contract ([factory.go](../internal/daemon/backend/factory.go)):** Declares `Kind`, `Name`, `Implicit`, `Detect`, `Capabilities`, `Projection`, `Index`, `Tools`, `CustomNames`, `ToolHook`, `Check`, and unexported `args`/`configure`/`storage`. `configure` takes `backend.Options` and returns `backend.Result`, doing only local path checks and in-memory construction without probing remotes or starting writers. `backend.IndexFormat()` ([index.go](../internal/daemon/backend/index.go)) aggregates every `Factory.Index` (`driver.IndexPolicy` with `LocatorPolicy`, `NativeMutation`, `MissingDeletion`, `IdleEvidence` in [index.go](../internal/daemon/driver/index.go)) into `driver.IndexFormat`.
-- **Projection flags (`Factory.Projection`):** Describe offline read and event shape and never authorize opening, writing, or settling: `RecordedContext` verifies context usage against a complete native branch; `EventualHistory` signals cold metadata can lag the writer's stable cursor; `LiveContext` limits context usage to live token observations; `TurnProgress` derives working progress from keyed events rather than native frames; `FirstCallKnown` is set only when accepting a turn establishes its first model call (never counting tools or usage updates).
-- **Auto-discovery and overrides ([backends.go](../internal/daemon/backends.go)):** When [mogud.json](configuration.md#mogudjson) omits `backends`, the single `Implicit: true` factory (`pi`) is enabled plus any optional factory whose `Detect()` returns `true` while `--auto-backends` is on (default), skipping candidates that fail configuration, have `Health != driver.Ready`, or collide on canonical `Root`. Any explicit `backends` array (even `[]`) disables auto-discovery. `--backend-bin ID=BIN`, `--backend-root ID=ABS_DIR`, and `--backend-arg ID=VALUE` override only already-enabled instances and never discover one. `Factory.Check` powers `mogud doctor` read-only. Neither implicit enablement nor discovery selects a draft model; clients fall back in catalog order.
-- **Per-instance tool disabling ([backend_tools.go](../internal/daemon/backend_tools.go)):** `Factory.Tools` backs `backend.tools` and `backend.setToolDisabled`, persisted per `(instanceId, kind)` in `backend-tools.json`; with `Factory.CustomNames`, `Tools` are suggestions and any valid name is accepted. Optional `Factory.ToolHook` manages native hooks (each shared file is read once per settings response; unready hooks move editable values into `pending` while top-level fields stay read-only; readiness is rechecked before launching the writer and exclusions are passed only when ready; only explicitly confirmed `backend.setToolHook` writes native files, with destination/template/backup/conflict checks owned by the adapter). Saved exclusions are snapshotted into `OpenRequest.DisabledTools` before opening a writer.
+**One file per factory.** Call `register(Factory{...})` from `init()` in `internal/daemon/backend/<kind>.go`. Tests scan `internal/daemon/backend/*.go` except `factory.go`, `index.go`, and `*_test.go`. Keep shared code in subpackages. See [factory tests](../internal/daemon/backend/factory_test.go).
+
+| [Factory fields](../internal/daemon/backend/factory.go) | Responsibility |
+| --- | --- |
+| `Kind`, `Name`, `Implicit`, `Detect`, `Check` | Registration, discovery, and read-only `mogud doctor` |
+| `Capabilities`, `Projection`, `Index` | Capabilities, display, and index policy. `backend.IndexFormat()` [combines](../internal/daemon/backend/index.go) each `Factory.Index` [`driver.IndexPolicy`](../internal/daemon/driver/index.go) (`LocatorPolicy`, `NativeMutation`, `MissingDeletion`, `IdleEvidence`) into `driver.IndexFormat` |
+| `Tools`, `CustomNames`, `ToolHook` | Built-in tools, custom names, optional native hook |
+| `args`, `configure`, `storage` | `configure` maps `backend.Options` to `backend.Result`. Validate local paths and build in-memory objects only. No remote probes or writers |
+
+**`Factory.Projection` describes display, never authorization to open, write, or settle:**
+
+- `RecordedContext` checks usage against a complete native branch. `EventualHistory` permits cold metadata to lag stable cursors. `LiveContext` uses only live token observations.
+- `TurnProgress` derives progress from keyed events. Set `FirstCallKnown` only if acceptance proves a first model call. Tools and usage updates don't count.
+
+**[Discovery](../internal/daemon/backends.go):** Omitting `backends` from [configuration](configuration.md#mogudjson) enables the sole implicit factory `pi`. By default `--auto-backends` also includes successfully configured instances with true `Detect()`, `Health == driver.Ready`, and nonconflicting canonical `Root`. Explicit lists (including `[]`) disable discovery. `--backend-bin ID=BIN`, `--backend-root ID=ABS_DIR`, and `--backend-arg ID=VALUE` override enabled instances only. Discovery doesn't select a model; clients fall back in catalog order.
+
+**[Tool switches](../internal/daemon/backend_tools.go):** `Factory.Tools` drives `backend.tools` and `backend.setToolDisabled`. Persist by `(instanceId, kind)` in `backend-tools.json`. With `Factory.CustomNames` the list is advisory. `Factory.ToolHook` checks each shared file once per settings read. Until ready, editable items go in `pending` and the top level stays read-only. Recheck before opening; pass `OpenRequest.DisabledTools` only when ready. Only confirmed `backend.setToolHook` can edit native files. The adapter checks paths, templates, backups, and conflicts.
 
 ### Reference adapters (Pi, Codex, and Antigravity CLI)
 
-| Aspect | Pi ([pi.go](../internal/daemon/backend/pi.go), `backend/pi/`) | Codex ([codex.go](../internal/daemon/backend/codex.go), `backend/codex/`) | Antigravity CLI ([agy.go](../internal/daemon/backend/agy.go), `backend/agy/`) |
-| --- | --- | --- | --- |
-| Storage & index | Single-file JSONL; `Storage.Files: true`; `driver.BranchEvidence`; `Projection{RecordedContext: true}` | App Server stdio JSON-RPC; `Storage.Deletion: true`; `driver.ReceiptEvidence`; `Projection{EventualHistory: true, LiveContext: true, TurnProgress: true, FirstCallKnown: true}` | `Storage.Deletion: true` via `agy conversations clean` only; read-only SQLite + protobuf and `brain/<id>/.user_uploaded/` raster sidecars (`backend/agy/store/`, `antigravity-cli` only); `Detect` requires `agy` and existing CLI dir; `Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}` |
-| Process model | One supervised RPC process per writer; cold reads parse JSONL directly | Dedicated writer subprocess per session; short-lived 30s metadata subprocesses ([driver.go](../internal/daemon/backend/codex/driver.go)) for cold reads | Dedicated `agy acp` subprocess + `driver.RequestRunner`; cold `Models` runs `agy models`, cold history reads SQLite |
-| Process cleanup | Linux child subreaper (`/proc/self/exe`, `argv[0] = "mogud-pi-reaper"`, `PR_SET_CHILD_SUBREAPER`) with stdio direct to `mogud` ([supervisor_linux.go](../internal/daemon/backend/pi/runtime/supervisor_linux.go)) | `Setpgid: true` + `procutil` `waitid(WNOWAIT)` / group `SIGKILL` ([procutil.go](../internal/daemon/backend/procutil/procutil.go), [proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go), [observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)); `BackgroundIdle` checks `thread/loaded/list` ([binding.go](../internal/daemon/backend/codex/binding.go)) | `Setpgid: true` + `procutil` ([client.go](../internal/daemon/backend/agy/client.go), [binding.go](../internal/daemon/backend/agy/binding.go)), `EOF: driver.FencedReleaseOnEOF`, `FenceCleanupFailure: true`, best-effort `session/close` checkpoint, SQLite `not_fully_idle` `BackgroundIdle` check |
-| Tool switches & approvals | `CustomNames: true`; allowlisted `StartupArgs` merging `--exclude-tools` / `-xt` with `OpenRequest.DisabledTools` ([args.go](../internal/daemon/backend/pi/args.go)) | 5 native switches (`shell_tool`, `request_user_input`, `update_plan`, `view_image`, `web_search` in [capabilities.go](../internal/daemon/backend/codex/capabilities.go)); built-in `@host` collab card ([card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)) | `CustomNames: true`; [optional tool hook](configuration.md#antigravity-cli-tool-switches) reads exact names from `MOGU_AGY_DISABLED_TOOLS`; allowlisted `StartupArgs` (`--disable-telemetry`, `--sandbox`, [args.go](../internal/daemon/backend/agy/args.go)); one-time dialogs only (`allow_once`/`reject_once`, strict `sessionId` and pre-filter `optionId` uniqueness, `CanApproveOnce: true` only for one unambiguous `allow_once` + `toolCallId` in an active turn, `DirectoryTrustScope` opt-in for tiered and session trust) |
-| Questionnaires (`ask_question`) | Ephemeral `--extension` + `0600` `connection.json` to loopback MCP; temp dir deleted on exit ([mcp.go](../internal/daemon/backend/pi/mcp.go)) | Native `item/tool/requestUserInput` ([questions.go](../internal/daemon/backend/codex/questions.go)) + ephemeral `"mogu_<rand>"` stdio MCP config and approval fence ([mcp.go](../internal/daemon/backend/codex/mcp.go)); see [Backend questionnaire integration](architecture.md#backend-questionnaire-integration) | Native ACP `elicitation/create` (`mode: "form"`, keeps `mcpServers: []`, never calls `OpenRequest.IssueMCP`, [elicitation.go](../internal/daemon/backend/agy/elicitation.go)) |
+#### Pi adapter
 
-Implementation caveats and edge cases:
+[`pi.go`](../internal/daemon/backend/pi.go) · [`backend/pi/`](../internal/daemon/backend/pi/)
 
-- **Descendant reaping limits.** Never make `mogud` itself a subreaper (Pi isolates one per writer on Linux). `waitid(WNOWAIT)` via `procutil` avoids blocking on stdout-inheriting children, but signaling the process group with `SIGKILL` before reaping the leader cannot reach descendants that left the group. Use `procutil.RunGroup` for short commands; `WaitDelay` bounds pipe draining, not descendant lifetime.
-- **Credential and approval isolation.** Never pass MCP credentials via argv, env, or persistent config (Pi uses temporary `0600` `connection.json`; Codex sends them only over private stdio `thread/start`/`thread/resume`). Keep `CanApproveOnce: false` and omit `_meta` on Codex MCP elicitation replies; trust rules never auto-answer ordinary questionnaires on any backend (see [Backend questionnaire integration](architecture.md#backend-questionnaire-integration)).
-- **Handle eventual readback without retrying `Send`.** With `Projection{EventualHistory: true}`, use `driver.AwaitReadback` ([readback.go](../internal/daemon/driver/readback.go)) for read-only retries and never replay writes.
-- **Antigravity CLI usage and cold titles.** In 1.6.4, `usage_update._meta.antigravity.turnUsage` and `session/prompt` `result.usage` report the same request totals: accept only snapshots with zero/absent `cachedWriteTokens` and `totalTokens = inputTokens + cachedReadTokens + outputTokens`, never double-count `thoughtTokens`, and keep `used`/`size` for context only (a second prompt has no atomic target-turn check). Startup lists read only the in-memory title cache; on a miss, a read-only background lookup verifies CLI identity and working directory, preferring native title -> first user input within the first 32 steps (≤ 64 KiB payload) -> native preview, yielding empty if identity is unverified or metadata exceeds 1 MiB, then emitting `sessions.changed` without opening writers or persisting titles.
+- Cold reads from single-file JSONL. `Storage.Files: true`, `driver.BranchEvidence`, `Projection{RecordedContext: true}`.
+- One RPC process per writer. Linux [dedicated subreaper](../internal/daemon/backend/pi/runtime/supervisor_linux.go) via `/proc/self/exe`, `argv[0] = "mogud-pi-reaper"`, and `PR_SET_CHILD_SUBREAPER`. Stdio connects directly to `mogud`. Never make the daemon a subreaper.
+- `CustomNames: true`. The [`StartupArgs` allowlist](../internal/daemon/backend/pi/args.go) combines `--exclude-tools` / `-xt` and `OpenRequest.DisabledTools`. [`ask_question`](../internal/daemon/backend/pi/mcp.go) uses temporary `--extension` and `0600` `connection.json`, removed on exit.
+
+#### Codex adapter
+
+[`codex.go`](../internal/daemon/backend/codex.go) · [`backend/codex/`](../internal/daemon/backend/codex/)
+
+- One App Server stdio JSON-RPC writer per session. [Cold metadata processes](../internal/daemon/backend/codex/driver.go) last up to 30 seconds. `Storage.Deletion: true`, `driver.ReceiptEvidence`, `Projection{EventualHistory: true, LiveContext: true, TurnProgress: true, FirstCallKnown: true}`.
+- `Setpgid: true` + `procutil`. [`BackgroundIdle`](../internal/daemon/backend/codex/binding.go) checks `thread/loaded/list`.
+- [Tool switches](../internal/daemon/backend/codex/capabilities.go): `shell_tool`, `request_user_input`, `update_plan`, `view_image`, `web_search`. Built-in `@host` [collaboration card](../internal/daemon/backend/tooldefs/codex/card-collab.json).
+- [Native questions](../internal/daemon/backend/codex/questions.go) use `item/tool/requestUserInput`. [MCP](../internal/daemon/backend/codex/mcp.go) injects temporary `"mogu_<rand>"` over private stdio `thread/start` / `thread/resume` only. Keep `CanApproveOnce: false`, omit `_meta` in replies, never persist approval.
+
+#### Antigravity CLI adapter
+
+[`agy.go`](../internal/daemon/backend/agy.go) · [`backend/agy/`](../internal/daemon/backend/agy/)
+
+- `Detect` requires `agy` and the `antigravity-cli` directory. [`backend/agy/store/`](../internal/daemon/backend/agy/store/) reads SQLite, Protobuf, and `brain/<id>/.user_uploaded/` raster images without writes. `Storage.Deletion: true` only via `agy conversations clean`. `Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}`.
+- One [`agy acp` process](../internal/daemon/backend/agy/client.go) and `driver.RequestRunner` per session. Cold `Models` uses `agy models`. A second send can't atomically verify its target turn. `Setpgid: true` + `procutil`, `EOF: driver.FencedReleaseOnEOF`, `FenceCleanupFailure: true`. [Before close](../internal/daemon/backend/agy/binding.go), try `session/close` to flush. `BackgroundIdle` checks SQLite `not_fully_idle`.
+- `CustomNames: true`. [Optional hook](configuration.md#antigravity-cli-tool-switches) takes exact names via `MOGU_AGY_DISABLED_TOOLS`. [`StartupArgs`](../internal/daemon/backend/agy/args.go) allows `--disable-telemetry` and `--sandbox`.
+- Only `allow_once` / `reject_once`. Check `sessionId` and pre-filter `optionId` uniqueness. Require an active turn, one `allow_once`, and `toolCallId` for `CanApproveOnce: true`. Opt into trust via `DirectoryTrustScope`. [Native ACP](../internal/daemon/backend/agy/elicitation.go) uses `elicitation/create` with `mode: "form"` only. **Always `mcpServers: []`. Never call `OpenRequest.IssueMCP`.**
+- In 1.6.4, `usage_update._meta.antigravity.turnUsage` and `session/prompt`'s `result.usage` are cumulative snapshots for the same request. Require zero or absent `cachedWriteTokens` and `totalTokens = inputTokens + cachedReadTokens + outputTokens`. Don't double count `thoughtTokens`. `used` / `size` are context only.
+- Startup titles use cache only. On misses, verify identity and working directory in the background. Prefer native title, first user input in the first 32 steps (payload ≤64 KiB), then native preview. Return empty for unverified identities or metadata fields >1 MiB. Emit `sessions.changed` without a writer or index write.
 
 #### Shared adapter helpers
 
-- **`internal/daemon/backend/activity`** ([reader.go](../internal/daemon/backend/activity/reader.go)): cancellable reader (`Cancellable`), bounded JSONL reader (`ReadLine`), inode-checked regular-file visitor (`VisitRegular`).
-- **`internal/daemon/backend/fsutil`** ([root.go](../internal/daemon/backend/fsutil/root.go), [json.go](../internal/daemon/backend/fsutil/json.go), [trust_unix.go](../internal/daemon/backend/fsutil/trust_unix.go)): `os.OpenRoot` symlink-free bounded reads (`ReadRootFile`), canonical digests (`CanonicalJSONDigest`, `DigestStrings`), Unix trusted-root/ownership checks (`ResolveTrustedPath`, `CheckTrustedRoot`, `CheckDirOwned`, `CheckRegularOwned`).
-- **`internal/daemon/backend/procutil`** ([procutil.go](../internal/daemon/backend/procutil/procutil.go), [proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go), [observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)): process-group setup/cleanup (`SetGroup`, `KillGroup`, [`RunGroup`](../internal/daemon/backend/procutil/run.go)) and leader-exit observation (`ObserveExit`).
-- **`internal/daemon/backend/questionnaire`** ([form.go](../internal/daemon/backend/questionnaire/form.go), [questions.go](../internal/daemon/backend/questionnaire/questions.go)): backend-agnostic multi-step questionnaire state machine (`Form`) and writer-serialized MCP pump (`Inbox`).
-- **`internal/daemon/backend/tooldefs`** ([files.go](../internal/daemon/backend/tooldefs/files.go)): embedded data-only `*/tools.json` and `*/card-*.json` assets loaded by `internal/daemon/toolview` ([defaults.go](../internal/daemon/toolview/defaults.go)).
+| Package in `internal/daemon/backend/` | Purpose |
+| --- | --- |
+| [`activity`](../internal/daemon/backend/activity/reader.go) | `Cancellable` reads, bounded JSONL `ReadLine`, inode-checked `VisitRegular` |
+| [`fsutil`](../internal/daemon/backend/fsutil/) | Bounded symlink-free `ReadRootFile` under `os.OpenRoot`; `CanonicalJSONDigest`, `DigestStrings`; path and ownership checks via `ResolveTrustedPath`, `CheckTrustedRoot`, `CheckDirOwned`, `CheckRegularOwned` |
+| [`procutil`](../internal/daemon/backend/procutil/) | `SetGroup`, `KillGroup`, short commands via [`RunGroup`](../internal/daemon/backend/procutil/run.go), main process exit via `ObserveExit` |
+| [`questionnaire`](../internal/daemon/backend/questionnaire/) | Multi-step `Form` and serial per-writer MCP `Inbox` |
+| [`tooldefs`](../internal/daemon/backend/tooldefs/files.go) | Embed `*/tools.json` and `*/card-*.json` for [`internal/daemon/toolview`](../internal/daemon/toolview/defaults.go) |
 
-### Adding a new backend
-
-1. **Implement the adapter package.** Create `internal/daemon/backend/<kind>/` implementing `driver.Driver`, `driver.Binding`, `driver.Capabilities`, `driver.ExecutionPolicy`, and only the optional interfaces cleanly supported natively; add compile-time assertions (`var _ driver.<Interface> = ...`) in `capabilities.go` and preserve cold-read, `Receipt.State`, `Input.ConfirmSettings`, and `Close()` invariants.
-2. **Register the factory file.** Add `internal/daemon/backend/<kind>.go` calling `register(Factory{...})` in `init()`, setting `Kind`, `Name`, optional `Detect` (never `Implicit: true`), `Check`, `Index`, `Projection`, `Storage` (matching only the concrete driver pointer), and `Tools`/`CustomNames`.
-3. **Add embedded tool definitions.** Create `internal/daemon/backend/tooldefs/<kind>/tools.json` (required for [tool views](tool-views.md#english) to accept `<kind>`; set `{"qualifiedNames":true}` for `server/tool` addressing) and optional `card-*.json` `@host` templates.
-4. **Wire questionnaires (optional).** Map native prompt protocols onto `questionnaire.Form`; otherwise hook `OpenRequest.IssueMCP` ([mcp.go](../internal/daemon/mcp.go)) and `questionnaire.Inbox` onto `writerMCP`, revoking grants on launch failure/exit/`Close()` and honoring `OpenRequest.DisabledTools`.
-5. **Verify configuration and diagnostics.** Reusing existing capabilities and `ExecutionPolicy` requires zero changes to neutral daemon core, TUI, or Web production code; verify `"driver": "<kind>"` in `mogud.json`, `--backend-bin`/`--backend-root`/`--backend-arg`, and `mogud doctor`.
-6. **Add fake fixtures and run guards.** Add an isolated fake process under `tests/`, wire `drivertest.RunContract` under `internal/daemon/backend/<kind>/`, and run the verification commands below.
+- `waitid(WNOWAIT)` avoids blocking on inherited stdout. Group `SIGKILL` before reaping the leader doesn't cover detached descendants. `WaitDelay` only limits pipe draining.
+- No MCP credentials in argv, environment, or persistent config. [Trust never answers questionnaires](architecture.md#backend-questionnaire-integration).
+- `Projection{EventualHistory: true}` permits read retries via [`driver.AwaitReadback`](../internal/daemon/driver/readback.go). **Never replay `Send`.**
 
 ### Conformance testing
 
-- **Adapter contract suite:** `drivertest.RunContract(t, fixture)` ([contract.go](../internal/daemon/driver/drivertest/contract.go)) runs five neutral scenarios against every adapter fixture (see [codex/contract_test.go](../internal/daemon/backend/codex/contract_test.go), [agy/contract_test.go](../internal/daemon/backend/agy/contract_test.go), [pi/driver_test.go](../internal/daemon/backend/pi/driver_test.go)):
-  - `cold-open-send-stop`: verifies `Driver.Namespace` matches keys; cold `ReadHistory` returns seeded leaf, `Through`, `Fingerprint`; `Resume` `Open` preserves `{Key, Epoch}` and emits `IdentityReady` first; optional `driver.IdleChecker` / `driver.LiveHistoryReader` / `driver.LiveCatalog` work before send; `Send` / `driver.WriteBarrier.SendWritten` / `driver.RequestRunner.StartRequest` (closing `written`) resolves to `Accepted` with valid `Disposition` or terminal `Outcome` (for `Started`, keyed backends return non-empty `TurnID`, unkeyed backends implement `driver.IdleChecker`); `Stop` succeeds and `Close()` closes `Events()` before returning (valid attribution, strictly increasing `Seq`, valid `TurnEnded.Outcome`) and is idempotent.
-  - `create-close`: fresh `Open` allocates a non-empty `Key.ID` in `Namespace` and emits `IdentityReady` first; `Close()` is idempotent and closes `Events()`; post-close sends fail with `NotWritten` / `RequestNotWritten` (closing `written`), and `Stop` plus optional `ConfirmIdle` / `ReadLiveHistory` / `LiveModels` reject calls.
-  - `missing-cold-session`: cold `ReadHistory` on a well-formed absent key returns `driver.ErrNotFound`.
-  - `cold-reads`: `Discover` pages the seeded session, `CWD`, and matching `Namespace`; `Models` returns unique non-empty model IDs; `ReadHistory` validates `Through`/`Fingerprint` (`driver.ErrHistory` on stale fingerprint or missing `Through`); canceled contexts return `context.Canceled`.
-  - `write-barrier`: with optional `Fixture.HoldAck`, `drivertest.VerifyWriteBarrier` proves `written` closes before blocking on ACK/completion, `Stop` runs while blocked, and release resolves to `Accepted`.
-- **Daemon wiring tests:** Use the in-memory fake driver ([fake.go](../internal/daemon/driver/drivertest/fake.go)) to test execution policies, receipts, idle release, and handoffs without spawning binaries.
-- **Verification commands:** Run after adding or renaming a kind (see [Testing guide](testing.md#english) for isolated environments and tiered checks):
+[`drivertest.RunContract(t, fixture)`](../internal/daemon/driver/drivertest/contract.go) covers five scenarios. See [Codex](../internal/daemon/backend/codex/contract_test.go), [Antigravity CLI](../internal/daemon/backend/agy/contract_test.go), and [Pi](../internal/daemon/backend/pi/driver_test.go).
+
+| Scenario | Checks |
+| --- | --- |
+| `cold-open-send-stop` | `Driver.Namespace` matches key. Check seed leaf, `Through`, `Fingerprint`. `Resume` preserves `{Key, Epoch}` and emits `IdentityReady` first. Check optional `driver.IdleChecker`, `driver.LiveHistoryReader`, `driver.LiveCatalog` before sending. Verify `Send` / `driver.WriteBarrier.SendWritten` / `driver.RequestRunner.StartRequest` for `written`, `Accepted`, `Disposition`, `TurnID` or `Outcome`. Check `Stop`, event ownership and order, and idempotent close |
+| `create-close` | `Open` assigns nonempty `Key.ID` and emits `IdentityReady` first. `Close()` closes `Events()` before returning. Further sends fail with `NotWritten` / `RequestNotWritten` and close `written`. `Stop`, `ConfirmIdle`, `ReadLiveHistory`, and `LiveModels` also reject |
+| `missing-cold-session` | Valid but missing keys return `driver.ErrNotFound` |
+| `cold-reads` | `Discover` paging, `CWD`, `Namespace`, unique nonempty model IDs. `ReadHistory` checks `Through` / `Fingerprint`. Stale or missing `Through` returns `driver.ErrHistory`. Cancellation returns `context.Canceled` |
+| `write-barrier` | With optional `Fixture.HoldAck`, `drivertest.VerifyWriteBarrier` checks `written` closes before blocking on ACK/completion, `Stop` works while blocked, and release returns `Accepted` |
+
+Use the [in-memory fake](../internal/daemon/driver/drivertest/fake.go) for execution, receipts, release, and handoff. After adding or renaming a kind follow the [testing guide](testing.md#english):
 
 ```sh
 make test PKG=./internal/daemon/backend/...

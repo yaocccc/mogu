@@ -3,9 +3,9 @@
 [![CI](https://github.com/yaocccc/mogu/actions/workflows/ci.yml/badge.svg)](https://github.com/yaocccc/mogu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[快速开始](#构建与运行) · [文档](#文档) · [English](README.en.md)
+[快速开始](#安装与运行) · [文档](#文档) · [English](README.en.md)
 
-在电脑上让 Codex 跑测试，关掉终端，用手机看结果、回答问题。Mogu 的后台服务 `mogud` 在你的机器上运行 [Pi](https://pi.dev/)、Codex 或 Antigravity CLI。只要服务还在运行，终端和浏览器就能接着用同一个会话。
+让 [Pi](https://pi.dev/)、Codex 或 Antigravity CLI 在电脑上继续工作，随时用终端、浏览器或手机接着同一段对话。
 
 <a id="demo"></a>
 
@@ -15,52 +15,38 @@
 
 <a id="requirements"></a>
 <a id="build-and-run"></a>
+<a id="构建与运行"></a>
 
-## 构建与运行
+## 安装与运行
 
-仅在 Linux 上验证。**安装发布版**只需 Go 1.26+，无需克隆仓库或安装 Node.js：
+**Linux x86_64（amd64）**：无需 Go。下载 `mogud` 即可用浏览器，使用终端再下载 `mogu`。[Android APK](web/README.md#android-版)
 
-```sh
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-```
-
-`@latest` 优先选最高的正式版标签。**v0.5.0 及更早版本**的 Go 安装不含 Web；后续发布版默认内嵌 Web，仅用终端可在 `go install` 后加 `-tags noweb`。将 `$GOBIN`（默认 `$(go env GOPATH)/bin`）加入 `PATH`，下文去掉 `bin/`。两个程序使用同一版本。
-
-<details>
-<summary>从源码构建最新 Web，或免账号试用</summary>
-
-另需 Git、Bash 和 Make：
+从 [GitHub 最新版](https://github.com/yaocccc/mogu/releases/latest) 下载。升级前先[停写并备份](docs/configuration.md#停写备份与恢复)，客户端与服务用同一版本。若下载报 404，改用[旧版压缩包命令](docs/configuration.md#旧版-linux-压缩包)。
 
 ```sh
-git clone https://github.com/yaocccc/mogu.git
-cd mogu
+url=https://github.com/yaocccc/mogu/releases/latest/download
+mkdir -p bin
+curl -fL "$url/mogud" -o bin/mogud && chmod +x bin/mogud
+curl -fL "$url/mogu" -o bin/mogu && chmod +x bin/mogu
 ```
 
-- **免账号试用：** 运行 [`make dev`](CONTRIBUTING.md#构建与免账号体验)，发送 `hello`，用 `/quit` 退出。模拟后端另需 Python 3.9+ 和支持 pidfd 的 Linux。
-- **从源码构建：** 装好 [Node.js 和 npm](docs/testing.md#web-测试与-e2e)，运行 `make build`，生成带 Web 的 `bin/mogud` 和终端客户端 `bin/mogu`。
-
-</details>
-
-**从旧版升级？** 启动前先[停写并同时备份状态目录和原生历史](docs/configuration.md#停写备份与恢复)。旧索引可能会被重建。
-
-**终端 1：启动服务。** 先登录一个工具，确认 `pi`、`codex` 或 `agy` 能独立回复。首次运行 `bin/mogud init` 选工具，按 `y` 确认。已有配置只需[核对后端列表](docs/configuration.md#选择后端)，省略列表默认启用 Pi。
+**终端 1：启动服务。** 先确认已登录的 `pi`、`codex` 或 `agy` 能独立回复。首次运行 `bin/mogud init` 选工具，按 `y` 确认。已有配置只需[核对后端](docs/configuration.md#选择后端)。
 
 <a id="security-and-data"></a>
 
-共享主机请先[关闭 Web 免配对](docs/configuration.md#配对与远程访问)。默认情况下，其他本机用户和通过端口转发访问回环地址的人也能以服务账号的权限操作。
+> 共享主机请先[要求 Web 配对](docs/configuration.md#配对与远程访问)。默认允许其他本机用户和通过端口转发连接回环地址的人以服务账号的权限操作。
 
 ```sh
 bin/mogud doctor && bin/mogud
 ```
 
-**终端 2：打开会话。** 保持终端 1 运行，在同一仓库目录执行：
+**开始对话。** 保持服务运行，打开它打印的 Web 地址，或另开终端，在同一目录执行：
 
 ```sh
 bin/mogu --check && bin/mogu
 ```
 
-也可打开服务打印的 Web 地址。核对对话主机，用 `/model` 选模型，发送「只回复你好，不使用工具」（可能计费）。用 `/quit` 退出终端客户端，重开后用 `/resume` 找回会话。要停服务，在终端 1 按 `Ctrl+C`。[没收到回复？](docs/configuration.md#故障速查)
+核对主机，用 `/model` 选模型后发消息（可能计费）。`/quit` 只退出客户端，重开后用 `/resume` 继续。要停服务，在终端 1 按 `Ctrl+C`。[排查问题](docs/configuration.md#故障速查)
 
 <a id="documentation"></a>
 

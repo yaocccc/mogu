@@ -4,6 +4,7 @@
 
 [English](#english)
 
+- [安装](README.md#安装与运行)：GitHub Release 分别提供 `mogud`、`mogu` 和 `mogu-android.apk`，不再合并打包 Linux 程序。校验值见 `SHA256SUMS`。
 - **[RPC v17](docs/protocol.md) 不向后兼容。** 请同步升级 `mogud`、`mogu`、Web 和第三方客户端（`mogu.rpc.v17`）。
   - **插件：** 移除 `todo.lua` 示例、`mogu.sidebar.register`、`mogu.action`、`plugins.act` 和不提供数据的 `{ snapshot = true }`。升级前请[停用使用旧接口的脚本](docs/plugins.md)；升级不会自动删除脚本或状态数据。命令、只读面板、会话摘要、工具视图和通知仍可用。
   - **协议：** 移除 `daemon.info.pluginSidebar`、`plugins.sidebarChanged`、`DisplayAction.icon`、`DisplayRow.actions` 和卡片顶层的 `PluginCard.spans`。摘要注册改用 `daemon.info.pluginSummaries` 和 `plugins.changed.summaries`；内置额度底栏改用 `daemon.info.quotaFooter` 和 `usage.footerChanged`。
@@ -20,6 +21,7 @@
 
 [简体中文](#unreleased)
 
+- [Installation](README.en.md#install-and-run): GitHub Releases now ship `mogud`, `mogu`, and `mogu-android.apk` separately instead of bundling the Linux binaries. See `SHA256SUMS` for checksums.
 - **[RPC v17](docs/protocol.md#english) is a breaking change.** Upgrade `mogud`, `mogu`, Web, and third-party clients together (`mogu.rpc.v17`).
   - **Plugins:** Removed the `todo.lua` example, `mogu.sidebar.register`, `mogu.action`, `plugins.act`, and the no-data `{ snapshot = true }` option. [Disable scripts that use the old APIs](docs/plugins.md#english) before upgrading. The upgrade does not delete scripts or stored state. Commands, read-only panels, session summaries, tool views, and notifications remain available.
   - **Protocol:** Removed `daemon.info.pluginSidebar`, `plugins.sidebarChanged`, `DisplayAction.icon`, `DisplayRow.actions`, and the top-level `PluginCard.spans`. Summary registrations now use `daemon.info.pluginSummaries` and `plugins.changed.summaries`. The built-in quota footer now uses `daemon.info.quotaFooter` and `usage.footerChanged`.

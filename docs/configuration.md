@@ -8,7 +8,7 @@
 
 ### 改哪里，何时生效
 
-默认目录 `~/.config/mogu/`。**`mogud.json` 在服务主机，`tui.json` 在终端所在机器，Web 偏好在浏览器。** 终端与 Web 的共享设置和 `/reload` 都作用于[当前对话主机](guide.md#启动与连接)。保存前核对主机名，Web「连接」页显示的可能是工作区主机。
+默认目录 `~/.config/mogu/`。服务主机用 `mogud.json`，终端本机用 `tui.json`，Web 偏好存在浏览器。**保存共享设置或 `/reload` 前核对[对话主机](guide.md#启动与连接)**，Web「连接」页显示的可能是另一台工作区主机。
 
 | 要改什么 | 在哪里改 | 生效范围与时机 |
 | --- | --- | --- |
@@ -20,15 +20,13 @@
 | [审批信任](#审批与信任) | `mogud.json` | 每次新审批重读 |
 | [Telegram 通知](notifications.md#配置) | `plugins/config.json` | 启用插件并[重载](plugins.md#重载) |
 
-下文命令在仓库根目录执行，已加入 `PATH` 时去掉 `bin/`。**JSON 只列相关字段，请合并，不要覆盖原文件。**
+在[下载目录](../README.md#安装与运行)执行命令；已加入 `PATH` 可省略 `bin/`。**JSON 示例只列相关字段，请合并，不要覆盖。**
 
 ### 选择后端
 
-用服务账号登录原生工具，确认能独立回复。只用 Codex 或 Antigravity CLI 时，显式选择即可，无需安装 Pi。
-
 #### 初始化配置（mogud init）
 
-首次运行 `bin/mogud init` 交互选择，或直接指定：
+用服务账号登录所选工具，确认能独立回复。首次运行 `bin/mogud init` 交互选择，或指定工具（不用 Pi 就不必安装）：
 
 | 工具 | 命令 | 默认原生目录 |
 | --- | --- | --- |
@@ -36,21 +34,15 @@
 | Pi | `bin/mogud init --backend pi` | `PI_CODING_AGENT_DIR` 或 `~/.pi/agent` |
 | Antigravity CLI | `bin/mogud init --backend agy` | `~/.gemini/antigravity-cli`，不能用桌面版的 `~/.gemini/antigravity` |
 
-`init` 只创建 `mogud.json`，不覆盖旧文件。已有配置可先预览，再把所需条目合入 `backends`：
+已有 `mogud.json` 不会被覆盖。用 `bin/mogud init --backend codex,pi --dry-run` 预览后合并 `backends`（不指定工具时预览 Pi）。自定义目录用 `init --state-dir DIR` 或 `doctor --state-dir DIR`。
 
-```sh
-bin/mogud init --backend codex,pi --dry-run
-```
-
-`--dry-run` 不写入，未指定工具时预览 Pi。自定义目录用 `init --state-dir DIR` 或 `doctor --state-dir DIR`。
-
-- **列出 `backends`：** 只启用列表中 `enabled` 为 `true` 的实例。`[]` 全停，`doctor` 不通过。
-- **省略 `backends`：** 默认启用 Pi，启动时还会发现程序和目录可用、归属检查通过的 Codex 和 Antigravity CLI。已认证客户端可浏览其历史。`--auto-backends=false` 关闭额外发现，保留 Pi。
+- 列出 `backends` 时只启用 `enabled: true` 的实例。`[]` 全停，`doctor` 不通过。
+- 省略时默认启用 Pi，另发现程序和目录可用、归属检查通过的 Codex 和 Antigravity CLI。**已认证客户端可浏览其历史。** `--auto-backends=false` 仅保留 Pi。
 
 #### 离线检查（mogud doctor）
 
-1. 在服务主机运行 `bin/mogud doctor`，检查所需后端是否 `available`。它离线检查目录权限、监听格式、程序路径、存储及已启用插件的文件、配置和 Lua 语法，不读取运行参数或验证登录。`--json` 适合脚本，退出码 `0` 通过、`1` 有问题。
-2. 启动或重启 `bin/mogud`，另开终端运行 `bin/mogu --check` 验证连接和协议。**发一条消息才能验证模型。**
+1. `bin/mogud doctor`：确认后端为 `available`。离线检查权限、监听、程序路径、存储及已启用插件的文件、配置和 Lua 语法，不读启动参数或验证登录。脚本用 `--json`；退出码 `0` 通过、`1` 异常。
+2. 启动 `bin/mogud`，另开终端用 `bin/mogu --check` 验证连接和协议。模型需实际发送消息验证。
 
 ### 服务端配置（mogud.json）
 
@@ -63,11 +55,9 @@ bin/mogud init --backend codex,pi --dry-run
 }
 ```
 
-文件可选，最大 64 KiB，须归服务账号所有，不能是符号链接或允许组、其他用户写入，建议 `0600`。不允许注释、重复键和 `null`；未知键（含旧 `defaultBackend`）会被忽略。
-
-服务运行中，在状态目录用 `flock mogud.json.lock vi mogud.json` 避免与界面同时写。改后运行 `mogud doctor`。启动参数优先。
-
-**手改后**，`/reload` 或 `SIGHUP` 只应用 `plugins`、插件配置和源码、`planUsage`、`handoff.maxBytes`。单个插件失败可能保留旧版，见[重载结果](plugins.md#重载)。信任规则按审批重读。其他改动（含 `delegates`）请等任务结束再重启。
+- **格式：** 可选，≤64 KiB，归服务账号，建议 `0600`。禁止符号链接、组或其他用户可写、注释、重复键、`null`。未知键（含旧 `defaultBackend`）忽略。
+- **编辑：** 运行中在状态目录用 `flock mogud.json.lock vi mogud.json` 防止界面并发写。改后跑 `mogud doctor`；启动参数优先。
+- **手动改后：** `/reload` 或 `SIGHUP` 只应用 `plugins`、插件配置和源码、`planUsage`、`handoff.maxBytes`（[失败可能保留旧插件](plugins.md#重载)）。信任规则按审批重读。其他改动含 `delegates` 等任务结束后重启。
 
 | 字段 | 默认值与限制 |
 | --- | --- |
@@ -114,7 +104,7 @@ bin/mogud init --backend codex,pi --dry-run
 
 ### 终端配置（tui.json）
 
-语言可直接用 `/setting appearance` 切换。要自定义按键，在终端所在机器编辑 `tui.json`，重开 `mogu` 后用 `/help` 核对。例：`F3` 聚焦侧栏，`F4` 分叉。
+改键后重开 `mogu`，用 `/help` 核对。例：`F3` 聚焦侧栏，`F4` 分叉。
 
 ```json
 {
@@ -152,9 +142,12 @@ bin/mogud init --backend codex,pi --dry-run
    {"listen": ["192.168.1.20:8765"]}
    ```
 
-2. 在主机另开终端，运行 `bin/mogud --pair`。优先分享首个私网地址，否则用回环。
-3. **内嵌 Web** 用手机相机扫码或打开链接。**未内嵌 Web 的版本**（如 `-tags noweb`）的二维码是 WebSocket 地址，不是网页，用[独立 Web 或 Android](../web/README.md#配对浏览器)扫码、粘贴或手输地址和 PIN。**终端**须先连上本机或已授权服务，才能用「添加 daemon」；否则先用 Web 或 SSH 登录主机运行 `mogu`。
-4. **两端 6 位校验码相同才在主机按 `y`。** 不符按 `n`，`Esc` 或 `Ctrl+C` 关闭配对窗口，过期重新打开。
+2. 主机另开终端运行 `bin/mogud --pair`（优先分享首个私网地址，否则用回环）。
+3. 在设备上打开邀请：
+   - **内嵌 Web：** 手机相机扫码或打开链接。
+   - **不含网页（`-tags noweb`）：** 二维码是 WebSocket 地址。用[独立 Web 或 Android](../web/README.md#配对浏览器)扫码、粘贴或手输地址和 PIN。
+   - **终端：** 从已连接的本机或已授权服务选「添加 daemon」。尚未连接时先用 Web，或 SSH 到主机运行 `mogu`。
+4. **两端 6 位校验码一致才在主机按 `y`。** 不符按 `n`，`Esc` 或 `Ctrl+C` 关闭窗口，过期重开。
 
 **撤销要在主机操作，删除客户端记录不算撤销。** 先查设备 ID，再替换 `DEVICE_ID`：
 
@@ -216,6 +209,18 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 | 历史缺失 | 查 `/resume` 全部项目和已归档、主机、原生目录及实例 ID。不要删索引重扫 |
 | 发送结果不明或禁止写入 | [查原回执](#故障恢复)，不要重发 |
 | 索引报错 | 停写，保留原库和备份，按[恢复步骤](#停写备份与恢复)处理 |
+
+#### 旧版 Linux 压缩包
+
+仅当[最新版](https://github.com/yaocccc/mogu/releases/latest)仍将两个程序打包为一个 `.tar.gz` 时使用。在空目录执行，再回到[启动服务](../README.md#安装与运行)：
+
+```sh
+releases=https://github.com/yaocccc/mogu/releases
+latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$releases/latest") &&
+tag=${latest##*/} &&
+curl -fL "$releases/download/$tag/mogu-$tag-linux-amd64.tar.gz" -o mogu-linux-amd64.tar.gz &&
+tar -xzf mogu-linux-amd64.tar.gz bin/mogud bin/mogu
+```
 
 #### 故障恢复
 
@@ -299,22 +304,23 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### systemd 用户服务
 
-先停前台服务，用拥有原生数据的普通账号安装[用户服务](../examples/systemd/mogud.service)。以下命令**会覆盖同名文件**：
+先停前台服务。用拥有原生数据的普通账号将[用户服务文件](../examples/systemd/mogud.service)保存为当前目录的 `mogud.service`，检查内容后安装。**会覆盖同名文件**：
 
 ```sh
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
-install -m 0755 bin/mogu bin/mogud "$HOME/.local/bin/"
-install -m 0644 examples/systemd/mogud.service "$HOME/.config/systemd/user/"
+install -m 0755 bin/mogud "$HOME/.local/bin/"
+install -m 0644 mogud.service "$HOME/.config/systemd/user/"
 ```
 
-示例在主目录运行，固定 `--listen 127.0.0.1:8765`。要用文件配置，先移除单元中的该参数和值。用户服务不读交互式 shell 设置，核对 `PATH` 和原生目录，别把凭据写入单元。
+示例在主目录运行。用配置文件监听时移除单元中的 `--listen 127.0.0.1:8765`。用户服务不读交互式 shell 设置，请核对 `PATH` 和原生目录，别把凭据写进单元。
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user start mogud.service
 systemctl --user status mogud.service
-"$HOME/.local/bin/mogu" --check
 ```
+
+装了终端客户端可用 `bin/mogu --check` 验证。
 
 随登录启动用 `systemctl --user enable mogud.service`，停止并取消用 `systemctl --user disable --now mogud.service`。用 `journalctl --user -u mogud.service` 查日志，分享前脱敏。
 
@@ -372,7 +378,7 @@ systemctl --user status mogud.service
 
 ### Where and when settings apply
 
-The default directory is `~/.config/mogu/`. **`mogud.json` lives on the service host, `tui.json` on the terminal machine, and Web preferences in the browser.** In both clients, shared settings and `/reload` target the [current chat host](guide.md#starting-and-connecting). Check the hostname before saving. The Web Connection page may show the workspace host instead.
+Default: `~/.config/mogu/`. Edit `mogud.json` on the service host and `tui.json` on the terminal machine. Web preferences stay in the browser. **Check the [chat host](guide.md#starting-and-connecting) before saving shared settings or running `/reload`.** Web's Connection page may show a different workspace host.
 
 | Change | Where | Scope and timing |
 | --- | --- | --- |
@@ -384,15 +390,13 @@ The default directory is `~/.config/mogu/`. **`mogud.json` lives on the service 
 | [Approval trust](#approvals-and-trust) | `mogud.json` | Reread for each new approval |
 | [Telegram notifications](notifications.md#setup) | `plugins/config.json` | Enable the plugin, then [reload](plugins.md#reload) |
 
-Run commands from the repository root. Omit `bin/` for programs on your `PATH`. **Merge the example fields into existing files rather than replacing them.**
+Run commands from the [download directory](../README.en.md#install-and-run). Omit `bin/` if on `PATH`. **Merge JSON examples into existing files; don't overwrite them.**
 
 ### Choosing backends
 
-Sign in to each native tool as the service user and check it can reply independently. For Codex or Antigravity CLI alone, select it explicitly. You don't need Pi.
-
 #### mogud init
 
-Run `bin/mogud init` for an interactive setup, or specify the tool:
+Sign in as the service user and check each tool can reply independently. Run `bin/mogud init` to choose interactively or specify a tool. Pi is optional:
 
 | Tool | Command | Default native directory |
 | --- | --- | --- |
@@ -400,21 +404,15 @@ Run `bin/mogud init` for an interactive setup, or specify the tool:
 | Pi | `bin/mogud init --backend pi` | `PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 | Antigravity CLI | `bin/mogud init --backend agy` | `~/.gemini/antigravity-cli`, not the desktop app's `~/.gemini/antigravity` |
 
-`init` only creates `mogud.json`. It never overwrites it. For an existing file, preview the entries and merge the ones you need into `backends`:
+`init` won't overwrite `mogud.json`. Preview with `bin/mogud init --backend codex,pi --dry-run` and merge `backends` (defaults to a Pi preview). For a custom directory use `init --state-dir DIR` or `doctor --state-dir DIR`.
 
-```sh
-bin/mogud init --backend codex,pi --dry-run
-```
-
-`--dry-run` writes nothing and previews Pi if no tool is specified. Use `init --state-dir DIR` or `doctor --state-dir DIR` for a custom directory.
-
-- **Explicit `backends`:** Only listed instances with `enabled` set to `true` run. `[]` disables all and fails `doctor`.
-- **Omitted `backends`:** Pi is enabled. Startup also discovers Codex and Antigravity CLI if their programs and directories are available and ownership checks pass. Authenticated clients can browse their history. `--auto-backends=false` disables extra discovery, keeping Pi.
+- Explicit `backends`: only `enabled: true` instances run. `[]` disables all and fails `doctor`.
+- Omitted: Pi plus any Codex and Antigravity CLI installations passing executable, directory, and ownership checks. **Authenticated clients can browse their history.** Use `--auto-backends=false` for Pi only.
 
 #### mogud doctor
 
-1. Run `bin/mogud doctor` on the host. Look for `available` on each required backend. It checks permissions, listener syntax, executables, storage, and enabled plugins' files, configuration, and Lua syntax offline. It doesn't inspect running flags or verify sign-in. For scripts, use `--json`: exit `0` passes, `1` indicates a problem.
-2. Start or restart `bin/mogud`. Run `bin/mogu --check` in another terminal to verify connectivity and protocol compatibility. **Send a message to test the model.**
+1. `bin/mogud doctor`: look for `available`. Checks permissions, listeners, executables, storage, and enabled plugin files, config, and Lua syntax offline. Doesn't read startup flags or verify sign-in. Scripts can use `--json`; exit `0` for success, `1` for problems.
+2. Start `bin/mogud`. In another terminal, `bin/mogu --check` verifies connectivity and protocol. Send a message to test the model.
 
 ### mogud.json
 
@@ -427,11 +425,9 @@ Enable only Codex and require even local Web clients to pair:
 }
 ```
 
-The optional file must be owned by the service user, at most 64 KiB, not a symlink or writable by group or others. Use `0600`. No comments, duplicate keys, or `null`. Unknown keys, including the old `defaultBackend`, are ignored.
-
-While running, use `flock mogud.json.lock vi mogud.json` in the state directory to avoid concurrent UI writes. Run `mogud doctor` afterwards. Startup flags take precedence.
-
-**After manual edits**, `/reload` or `SIGHUP` applies only `plugins`, plugin configuration and code, `planUsage`, and `handoff.maxBytes`. A failed plugin may keep its old version. Check the [reload result](plugins.md#reload). Trust rules are reread for approvals. For anything else, including `delegates`, wait for tasks to finish and restart.
+- **Format:** Optional, ≤64 KiB, owned by the service user. Prefer `0600`. No symlinks, group/other write access, comments, duplicate keys, or `null`. Unknown keys (including old `defaultBackend`) are ignored.
+- **Edit:** While running, use `flock mogud.json.lock vi mogud.json` in the state directory to avoid concurrent UI writes. Then run `mogud doctor`. Flags take precedence.
+- **Apply manual edits:** `/reload` or `SIGHUP` applies only `plugins`, plugin config and code, `planUsage`, and `handoff.maxBytes`. [Failed plugins may keep old code](plugins.md#reload). Approvals reread trust rules. For anything else, including `delegates`, finish tasks and restart.
 
 | Field | Defaults and limits |
 | --- | --- |
@@ -478,7 +474,7 @@ Automatic approval excludes Pi, ambiguous permission choices, and Codex MCP tool
 
 ### tui.json
 
-Change language with `/setting appearance`. For custom keys, edit `tui.json` on the terminal machine, reopen `mogu`, and check `/help`. This binds `F3` to sidebar focus and `F4` to fork:
+After editing keys, reopen `mogu` and check `/help`. Example: `F3` focuses the sidebar; `F4` forks.
 
 ```json
 {
@@ -516,9 +512,12 @@ The client manages connections, grouping, and model preferences. Credentials liv
    {"listen": ["192.168.1.20:8765"]}
    ```
 
-2. In another terminal on the host, run `bin/mogud --pair`. It shares the first private address, otherwise loopback.
-3. **Embedded Web:** Scan with the phone camera or open the link. **Without embedded Web** (e.g. `-tags noweb`): The QR code is a WebSocket URL, not a page. Scan, paste, or enter the address and PIN in [standalone Web or Android](../web/README.md#pair-a-browser). **Terminal:** Add daemon requires an existing local or authorized connection. Otherwise use Web or SSH into the host and run `mogu` there.
-4. **Press `y` on the host only if both six-digit codes match.** Reject with `n`. Close the pairing window with `Esc` or `Ctrl+C`. Reopen if expired.
+2. In another host terminal run `bin/mogud --pair` (shares the first private address, otherwise loopback).
+3. Open the invitation on the device:
+   - **Embedded Web:** Scan with the phone camera or open the link.
+   - **No embedded page (`-tags noweb`):** The QR code is a WebSocket URL. Scan, paste, or enter the address and PIN in [standalone Web or Android](../web/README.md#pair-a-browser).
+   - **Terminal:** Use Add daemon from an existing local or authorized connection. Otherwise use Web or SSH into the host and run `mogu`.
+4. **Press `y` on the host only if both six-digit codes match.** Reject with `n`. Close with `Esc` or `Ctrl+C`. Reopen if expired.
 
 **Revoke on the host. Removing a client entry doesn't revoke access.** Look up the device ID and substitute it for `DEVICE_ID`:
 
@@ -580,6 +579,18 @@ Enable `★` in the host menu with `⋯` or `→`. It tracks active and pending 
 | Missing history | Check All projects and Archived in `/resume`, host, native directories, and instance ID. Don't delete the index to rescan |
 | Unknown delivery or blocked writes | [Check the original receipt](#recovery). Don't resend |
 | Index error | Stop writes, preserve the database and backups, and follow [recovery steps](#backup-and-restore) |
+
+#### Older Linux archives
+
+Use this only if the [latest release](https://github.com/yaocccc/mogu/releases/latest) still bundles both programs in one `.tar.gz`. Run in an empty directory, then [start the service](../README.en.md#install-and-run):
+
+```sh
+releases=https://github.com/yaocccc/mogu/releases
+latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$releases/latest") &&
+tag=${latest##*/} &&
+curl -fL "$releases/download/$tag/mogu-$tag-linux-amd64.tar.gz" -o mogu-linux-amd64.tar.gz &&
+tar -xzf mogu-linux-amd64.tar.gz bin/mogud bin/mogu
+```
 
 #### Recovery
 
@@ -663,22 +674,23 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### systemd
 
-Stop the foreground service. Install the [user unit](../examples/systemd/mogud.service) as the regular user who owns the native data. These commands **overwrite files with the same names**:
+Stop the foreground service. As the regular user who owns the native data, save the [user unit](../examples/systemd/mogud.service) as `mogud.service` in the current directory. Review it first. Installation **overwrites existing files**:
 
 ```sh
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
-install -m 0755 bin/mogu bin/mogud "$HOME/.local/bin/"
-install -m 0644 examples/systemd/mogud.service "$HOME/.config/systemd/user/"
+install -m 0755 bin/mogud "$HOME/.local/bin/"
+install -m 0644 mogud.service "$HOME/.config/systemd/user/"
 ```
 
-The example runs in the home directory with `--listen 127.0.0.1:8765`. Remove that flag and value to use file settings. User services don't load interactive shell settings. Check `PATH` and native directories. Don't put credentials in the unit.
+The unit runs in the home directory. Remove `--listen 127.0.0.1:8765` to use file settings. User services don't read interactive shell settings. Check `PATH` and native directories. Keep credentials out of the unit.
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user start mogud.service
 systemctl --user status mogud.service
-"$HOME/.local/bin/mogu" --check
 ```
+
+If installed, check the terminal client with `bin/mogu --check`.
 
 Use `systemctl --user enable mogud.service` for startup at login, `systemctl --user disable --now mogud.service` to stop and disable, and `journalctl --user -u mogud.service` for logs. Redact before sharing.
 

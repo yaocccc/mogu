@@ -4,145 +4,130 @@
 
 [English](#english) · [文档](../README.md#文档) · [后端接入](backends.md) · [协议](protocol.md)
 
-后台服务（`mogud`）负责托管原生后端进程、会话索引与投递账本；终端（TUI，`mogu`）、Web（`web/`）及第三方客户端只通过[公开协议](protocol.md)交互，各自维护界面状态。
-
 ### 系统拓扑
 
-每个状态目录只运行一个由人工或 systemd 启动的 `mogud`（`cmd/mogud/`），由 `daemon.lock` 互斥；客户端（`cmd/mogu/`、`web/`）绝不拉起或托管 daemon，也不直接读主机文件或依赖私有通道。
+`mogud` 管进程、会话身份和投递回执。`mogu`、Web 和第三方客户端只走[公开协议](protocol.md)，不启动服务或后端，不直接读主机文件。
 
 ```text
-+--------------------+   +--------------------+   +--------------------+
-|  mogu (终端 TUI)   |   |  web/ (Web SPA)    |   |  第三方客户端      |
-+---------+----------+   +---------+----------+   +---------+----------+
-          | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
-          | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v17           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v17           |
-          +------------------------+------------------------+
-                                   v
-+----------------------------------------------------------------------+
-| mogud (每个状态目录单实例，由 daemon.lock 保护)                      |
-|  - 执行调度与投递账本 (index.sqlite, WAL)                            |
-|  - 同级后端适配: Pi RPC | Codex App Server | AGY ACP                 |
-|  - Lua 5.1 插件宿主 + Go 声明式工具视图求值器                        |
-|  - 本机 MCP (127.0.0.1:0 /mcp)：ask_question 与子会话工具            |
-+---------------+-------------------------+----------------------------+
-                | 原生 RPC / JSONL        | stdio / JSONL (Codex, AGY)
-                v                         v
-        +---------------+         +-------------------------------+
-        | Pi 进程       |         | Codex / Antigravity CLI 进程  |
-        +---------------+         +-------------------------------+
+mogu (TUI) ─── daemon.sock 或 TCP ──┐
+Web / 第三方 ── TCP /ws、/pair ─────┤
+                                   mogud
+              ┌─────────────────────┼──────────────────────┐
+          会话索引与账本        后端适配器             Lua / 工具视图
+          SQLite + WAL        Pi / Codex / agy            本机 MCP
 ```
 
-- **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token`、`paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。Linux 上每个 Pi 写者由独立 child subreaper（经 `/proc/self/exe` 启动）托管，确保脱离进程组的子工具全部回收后再交接；无会话探测直接执行。
-- **同级后端与能力驱动。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 下地位平等，Fake 后端仅用于测试。daemon 核心与客户端只按能力声明判断，不按后端或模型提供方分支。
+- 用户或 systemd 启动 `cmd/mogud`。每个[状态目录](configuration.md#状态目录与安全)只运行一个服务（`daemon.lock`）。目录 `0700`，`daemon.json`、`token`、`paired-devices.json` 用 `0600`。凭据与认证哈希不进日志或错误。
+- Pi RPC、Codex App Server、Antigravity CLI（`agy acp`）同级。服务核心和客户端只看能力，不判断后端或模型提供方；假后端仅用于测试。
+- Linux 的 Pi 写者由 `/proc/self/exe` 启动的独立 subreaper 管理，交接前先回收脱离的工具子进程。无会话探测直接运行。
 
 #### 传输方式与状态归属
 
-| 传输方式 | 端点与子协议 | 认证与不变量 |
-| --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v17` | 本机终端（TUI）用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v17`） | Noise `NNpsk0` + 已配对设备凭据（`AuthVersion = 3`，经 `/pair` 获取）。不回退明文，不因未认证的 `4401` 删除凭据，见[传输加密](protocol.md#传输加密)。 |
-
-| 归属方 | 状态与职责 |
+| 通道 | 约定 |
 | --- | --- |
-| `mogud` | 原生 agent 进程、项目登记、SQLite 索引（`sessions/index.sqlite`）、操作回执与尾部栅栏、Lua 插件与状态、后端工具禁用项、套餐额度开关、共享历史快照。 |
-| 客户端（`mogu`、`web/`） | 打开的标签、草稿、滚动与折叠位置、主题、模型/思考/速度偏好、活跃视图缓存，以及侧栏与详情面板（Inspector）布局。 |
+| 同账号终端 | `daemon.sock`（`0600`）上的 `/ws`：`mogu.rpc.v17`，本机私有凭据 |
+| TCP `/ws` | `mogu.noise.v1` + `mogu.rpc.v17`，Noise `NNpsk0`，`AuthVersion = 3`。配对设备或受信内嵌 Web 的临时凭据；拒绝本机主 token |
+| TCP `/pair` | `mogu.noise.v1`，PIN + 双端核对 6 位校验码，主机批准后才发设备凭据 |
+| 服务端 | `sessions/index.sqlite` 只记身份、投影和 `operationId` 账本。正文、历史、工具原始数据和账号凭据归原生后端 |
+| 客户端 | 标签、草稿、主题、选模、思考偏好和展示状态；各自保存设备凭据 |
 
-Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连接代次、标签实例和操作都相同时才共用一次进行中的查询。查询结束即移除，后续核对重新读取，不重发输入。
+TCP 不回退明文，不因未认证的 `4401` 删凭据。见[传输加密](protocol.md#传输加密)和[配对](configuration.md#配对与远程访问)。
 
 ### 模块与依赖边界
 
-依赖方向与后端中立性由 `internal/archtest/`（[`deps_test.go`](../internal/archtest/deps_test.go) 检查全模块 `go list -deps` 传递闭包，[`backend_test.go`](../internal/archtest/backend_test.go) 与 [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) 检查 Go 源码 AST，含未跟踪文件与非当前构建标签）以及 [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts)（检查全部生产 Web 未编译资源与 TS/JS AST）强制校验。新增包时须同步核对 `internal/archtest`。
+新增包或依赖先查 [`internal/archtest/`](../internal/archtest/)：
 
-| 层级 / 规则 | 强制契约 |
+- [`deps_test.go`](../internal/archtest/deps_test.go) 检查 `go list -deps` 传递闭包。下表省略 `internal/`。
+- [`backend_test.go`](../internal/archtest/backend_test.go) 和 [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) 检查 Go AST（含未跟踪文件和其他构建标签）；[Web 守卫](../web/tests/backend-boundary.test.ts) 检查生产资源和 TS/JS AST。
+
+| 区域 | 允许的模块内依赖 |
 | --- | --- |
-| 共享契约 | `internal/view` 零模块依赖；`internal/proto` 仅导入 `internal/view`；`internal/secure/...` 仅导入 `internal/proto`、`internal/view`；`internal/endpoint` 仅导入 `internal/proto`、`internal/view`、`internal/statefile`。 |
-| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 与 `examples/...` 均零模块依赖。白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`；`internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`。 |
-| TUI 侧栏 | [`internal/tui/sidebar`](../internal/tui/sidebar/) 在本模块内只依赖 `internal/proto`、`internal/view`，不依赖 Bubble Tea 或 Lip Gloss。它负责排序、项目归属、活动与已匹配行的字段合并。主机选择、身份匹配、分页和操作目标留在 TUI 根包。[Web 的「进行中」列表](../web/src/features/sidebar/projection.ts)在各主机内按 `liveIndex` 排序，不使用 TUI 的首轮时间回退规则。 |
-| 历史展示 | [`internal/daemon/transcript`](../internal/daemon/transcript/) 在本模块内只依赖 `internal/view`，负责工具摘要、延迟占位、文本预览和 JSON 字节预算。daemon 根包选择工具视图并管理分页、订阅和异步加载。 |
-| 文件预览与 Git 工作树 | [`internal/daemon/preview`](../internal/daemon/preview/) 与 [`internal/daemon/worktree`](../internal/daemon/worktree/) 均不依赖本模块其他包。前者读取并校验文件，后者核验成员关系、创建工作树并提供删除前的身份核验依据。会话授权、并发限制、预览回包前复检、受限 Git 进程启动、删除围栏和协议转换由 daemon 根包负责。 |
-| daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea；`cmd/mogu`、`internal/tui/...`、`internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像。 |
-| 单一归属依赖 | `modernc.org/sqlite` 直接导入仅限 `internal/daemon/catalog` 与只读 `internal/daemon/backend/agy/store`（传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon`、`cmd/mogud`）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且仅 `internal/daemon` 可桥接。`github.com/modelcontextprotocol/go-sdk` 直接导入仅限 `internal/daemon/mcp/...`。生产包禁止导入 `internal/require`、`internal/secure/securetest`、`internal/daemon/driver/drivertest`。 |
-| 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution`、`internal/daemon/catalog` 禁止直接或间接导入 `backend`、`session` 或公开协议包 `internal/proto`。`execution` 与 `catalog` 不能相互导入，`driver` 也不依赖二者。AST 禁止其中拼装含原始 `"type"` 键的 map 线格式信封。 |
-| 后端与提供方隔离 | 后端目录外 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`（仅 `tooldefs` 与 `backend_boundary_test.go` 中 `fixtureImports` 测试白名单例外）。后端目录外生产 Go 代码与全部生产 Web 源码不得硬编码后端标识或模型提供方名称（后端标识从 `internal/daemon/backend/*.go` 文件名提取）。 |
-| 适配器依赖方向 | 只有 `backend/<kind>.go` 装配对应适配器；实现可以使用自己的子包和共享辅助包，不能经辅助包访问其他适配器。`backend` 不依赖 `catalog`、`execution`、`handoff`、`plugin`、`preview`、`toolview`、`transcript` 或 `worktree`。daemon 根包、执行控制器和索引用具名接口检查能力，不在类型断言或类型分支中临时声明方法。 |
+| `view`、`proto` | `view` 无依赖；`proto` 只用 `view`。`secure/...` 可用两者，`endpoint` 另可用 `statefile` |
+| `filematch`、`maputil`、`statefile`、`version`、`require`、`tui/threads`、`examples/...` | 无 |
+| `daemon/{handoff,preview,worktree}`、`daemon/plugin/...`、`daemon/mcp/...`、`daemon/backend/{activity,fsutil,procutil,tooldefs}`、`daemon/driver/contextdata` | 无 |
+| `daemon/quota`、`daemon/toolview`、`daemon/transcript` | 分别为 `statefile`；`view` 和 `daemon/backend/tooldefs`；仅 `view` |
+| `daemon/backend/pi/native`、`daemon/backend/stdiorpc` | 分别为 `daemon/driver/contextdata` 和 `daemon/backend/procutil` |
+| [`tui/sidebar`](../internal/tui/sidebar/) | 只用 `proto`、`view`，禁 Bubble Tea 和 Lip Gloss。负责排序、项目归属、活动与已匹配行合并；选择、匹配、分页和操作留在上层。[Web](../web/src/features/sidebar/projection.ts) 按主机内 `liveIndex` 排序，不按首轮时间回退 |
+
+- **服务与客户端：** `cmd/mogud`、`daemon/...` 不引入 `client`、`tui` 或 Bubble Tea；`cmd/mogu`、`tui/...`、`client` 不引入 `daemon`。`client` 也不用 `tui` 或 Bubble Tea。
+- **第三方库：** `modernc.org/sqlite` 仅由 `daemon/catalog` 和只读 `daemon/backend/agy/store` 直接引入；闭包限 `daemon/catalog/...`、`daemon/backend/agy/...`、`daemon/backend`、`daemon`、`cmd/mogud`。`gopher-lua` 限插件包且仅 `daemon` 可桥接；只有 MCP 包直接导入 `github.com/modelcontextprotocol/go-sdk`。生产禁用 `require`、`secure/securetest`、`daemon/driver/drivertest`。
+- **中立核心：** `driver`、`execution`、`catalog` 不依赖 `backend`、`session` 或 `proto`，不拼含原生 `"type"` 的信封。`execution` 与 `catalog` 互不依赖，`driver` 不依赖二者。服务根包、执行与索引只用具名能力接口。
+- **后端：** 生产 Go（适配层外）与 Web 不硬编码后端或提供方名。后端名取自 `internal/daemon/backend/*.go`。外部不导入 `internal/daemon/backend/<subpkg>`，仅 `tooldefs` 和测试 `fixtureImports` 例外。只有 `backend/<kind>.go` 装配对应适配器；不能经辅助包访问其他适配器。`backend` 不依赖 `catalog`、`execution`、`handoff`、`plugin`、`preview`、`toolview`、`transcript`、`worktree`。
+- **服务根包：** 负责授权、并发、受限 Git 进程、预览复检、删除围栏、协议转换，以及工具视图选择、分页、订阅和异步加载。文件校验、工作树成员与身份验证、展示预算分别在 [preview](../internal/daemon/preview/)、[worktree](../internal/daemon/worktree/)、[transcript](../internal/daemon/transcript/)。
 
 #### 1.0 前演进策略
 
-- 不保留旧存储格式、旧协议回退或原地迁移代码；不兼容协议变更提升 `proto.Version` 并在握手期拒绝，同版本内忽略未知字段与事件。
-- 演进底线不变：持续读取 Pi、Codex、Antigravity CLI 原生历史；保留投递账本；破坏性索引重建前先做一致原子备份。
+不维护旧格式迁移、协议降级、兼容别名或双写。破坏性协议变更提升 `proto.Version`，同步更新客户端；同版本忽略未知字段和事件。保留原生历史读取和防重账本。破坏性存储变更先[一致备份](configuration.md#停写备份与恢复)，损坏或未知格式拒绝启动。
 
 ### 会话模型与投递账本
 
-核心实现位于 `internal/daemon/` 下的 `catalog/`、`execution/` 与 `handoff/`。
+入口在 `internal/daemon/`：`catalog/` 管持久身份和回执，`execution/` 管运行与投递，`handoff/` 生成交接草稿。
 
 #### 三种生命周期：逻辑会话、句柄与写者
 
-- **逻辑会话（`logicalId`）。** 索引中的持久对话身份，跨重启与重连不变。每行 `sessions` 至多绑定一个可选原生引用（`catalog.NativeRef`，由 `CHECK` 与 `UNIQUE(native_key)` 强制）；未发布草稿可暂缺原生引用，多实例别名不会派生多个原生会话。
-- **句柄（`session`）。** 面向客户端的临时 RPC/订阅绑定，寿命可长于写者，下次写入时重新挂载。运行时查找索引（[`handle_registry.go`](../internal/daemon/handle_registry.go) 的 `handles`、`byLogical`、`files`）与展示投影（`live`、`listed`）严格分离；未发布私有草稿不进 `byLogical`，仅借 `recoveryHandle` 或 `files` 参与恢复与冲突保护。
-- **原生写者（`execution.Session`）。** 带单调递增 `bindingEpoch` 的活跃后端进程。单 daemon 内每个原生会话最多一个写者，冷读绝不启动或恢复写者，不加跨进程会话锁。
+| 对象 | 身份与边界 |
+| --- | --- |
+| 逻辑会话 | `logicalId` 跨重启和重连不变。`sessions` 行最多绑定一个 `catalog.NativeRef`（`CHECK`、`UNIQUE(native_key)`）。未发布草稿可暂缺引用，别名不产生额外会话 |
+| 句柄 `session` | 临时 RPC / 订阅绑定，可比写者长寿。查找索引（[`handles`、`byLogical`、`files`](../internal/daemon/handle_registry.go)）与展示（`live`、`listed`）分开。私有草稿不进 `byLogical`，仅靠 `recoveryHandle` 或 `files` 恢复和防冲突 |
+| 写者 `execution.Session` | `bindingEpoch` 单调递增。每个原生会话最多一个写者，无跨进程会话锁。冷读不启动写者，退订不停止任务，订阅不保活 |
 
-每个句柄的 actor 独占运行态，`execution.Controller` 管写者槽，`catalog` 持久化回执。轮次结束、回执落盘和写者空闲是三个独立事实。后端查询在 actor 外执行；返回时核验归属、代次与事件序号，丢弃过期结果。`askActor` 的等待时限覆盖任务交接与回复，过期且尚未开始的读取会跳过。已开始的提交不因调用方离开而回滚。
+句柄 actor 独占运行态，`execution.Controller` 管写者槽，`catalog` 存回执。轮次结束、回执落盘、写者空闲互相独立。后端查询在 actor 外执行，返回时复核归属、代次和事件序号。`askActor` 时限包括交接与回复；跳过未开始的过期读取，不回滚已开始的提交。
 
 #### 存储归属与索引库
 
-正文归创建它的原生后端所有，`mogud` 不存正文、不拼接多端历史：
+`sessions/index.sqlite`：WAL，1 写 + 最多 4 读，`application_id = 0x4d4f4755`，schema 14。
 
-- `sessions/index.sqlite`（schema v14，`application_id = 0x4d4f4755`，WAL，1 写 + 最多 4 只读连接）仅存三张表：`sessions`（逻辑身份、唯一原生绑定与设置凭证）、`operations`（投递/创建账本、派发时间、尾部栅栏与进行中的创建意图）、`meta`（摘要密钥、列表代次与发现根指纹）。别名不落库：同类型、同原生存储的已启用实例均可冷读，写入只走归属实例。
-- 拒绝损坏、应用标识不符或版本不受支持的索引。v1–v13 旧索引先做一致备份并通过完整性检查后再重建空 v14，随后从原生历史重新发现，不迁移旧账本，见[停写、备份与恢复](configuration.md#停写备份与恢复)。
+- `sessions` 存身份、原生绑定和设置凭证。别名不落库；同类型和存储的已启用实例可冷读，写入只走归属实例。
+- `operations` 存投递和创建账本、派发时间、尾部栅栏及创建意图。`meta` 存摘要密钥、列表代次和发现根指纹。
+- 拒绝损坏、应用标识不符或未知版本。v1–v13 经一致备份和完整性检查再建空库；重新发现历史不能恢复旧 ID 或回执。
 
 #### 投递账本与崩溃恢复
 
-超时或写者崩溃绝不代表用户输入未送达：
-
-- 派发前 `RegisterOperation` 写入带密钥的 HMAC-SHA256 `request_digest` 用于幂等登记。
-- 进入 `send_attempting` 后写者退出或超时，回执落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），`mogud` 绝不自动重发。
-- 只有首次成功写入 `send_attempting` 才能派发，回读该状态不授予写许可。回执写入失败只重试账本；迟到的 ACK 只为原操作提供证据，不能重建已脱离的活跃轮次。
-- 解除尾部栅栏只能靠冷读历史对账（Pi 用 `driver.BranchEvidence`，Codex 用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。
+1. `RegisterOperation` 用 `operationId` 与 HMAC-SHA256 `request_digest` 幂等登记。
+2. 仅首次成功写入 `send_attempting` 才能派发；读回该状态不授予写许可。回执写失败只重试落盘，迟到 ACK 不重建已脱离的轮次。
+3. 超时或写者退出可能留下 `unknown` 或 `accepted` + `terminal_unknown`。**按原 ID [查回执](protocol.md#路由提交)，不自动重发。**
+4. 只靠冷读对账（Pi 的 `driver.BranchEvidence`、Codex 的 `driver.ReceiptEvidence`）或人工确认加原生空闲证明解除尾部栅栏。
 
 #### 直接发送与原生注入
 
-`session.submit` 是唯一发送入口；daemon 无待发队列，`session.abort` 也不暂存后续输入：
-
-- 空闲时按本次 `routeId`、可选 `thinking` 和 `speed` 启动轮次；运行中仅允许完全匹配 `activeRoute` 与 `activeThinking` 的原生注入（不带 `speed`、不改设置），否则在写入前拒绝。各后端注入行为见[路由提交](protocol.md#路由提交)。
-- 停止检查期间拒绝新提交；停止前复核写者与目标，写入前复核尝试身份与停止状态。进入 `send_attempting` 后，停止不代表未送达。`pendingOperations` 仅跟踪回执，不用于调度。
-- 控制操作（`session.compact`、冷写者打开期的 `session.commands` 与 `session.fork`）不排队：手动压缩仅在活跃、空闲且已发布写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话最多一个活跃压缩；并发冲突立即返回 `busy`（`session.fork` 沿用 `unavailable` / `fork_changed` 契约，提示重选轮次）。
+- `session.submit` 是唯一入口。空闲时用 `routeId` 和可选 `thinking`、`speed`；运行中只允许匹配 `activeRoute`、`activeThinking` 的原生注入，不带 `speed`，不改设置。
+- 服务无待发队列。`session.abort` 不暂存输入，`pendingOperations` 只跟踪回执。停止检查期间拒绝新提交；停止前复核写者与目标，写前复核尝试与停止状态。`send_attempting` 后停止不代表未送达。
+- `session.compact`、冷开期 `session.commands` 与 `session.fork` 不排队。单会话最多一个手动压缩，仅限已发布的活跃空闲写者，否则 `unavailable`，不启动写者。冲突返回 `busy`；分叉用 `unavailable` / `fork_changed` 提示重选。
 
 #### 跨实例交接
 
-逻辑会话永久归属单一实例，`session.submit` 不能改投他处。`internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 通过只读 `session.handoff` 读取经核验一致的源历史快照，生成受容量限制（默认 `32 KiB`，可配 `handoff.maxBytes`）且自动脱敏的 Markdown 草稿（歧义消息替换为 `[redacted]`），由客户端填入新会话草稿并经用户核对后显式提交。它绝不启动目标写者、不提交 prompt 或修改源会话，见[交接摘要](protocol.md#交接摘要)。
+[`native_handoff.go`](../internal/daemon/native_handoff.go) 用只读 `session.handoff` 从一致快照生成脱敏 Markdown，歧义消息替换为 `[redacted]`。`handoff.maxBytes` 默认 `32 KiB`。不改源、不换绑、不启动目标或提交。客户端展示[披露信息](protocol.md#交接摘要)，覆盖草稿前确认，由用户核对后显式发送。
 
 #### 空闲写者回收
 
-写者寿命与客户端订阅解耦：退订不停止运行，订阅也不保活写者。
-
-- 默认空闲 `2h` 可回收；全局空闲写者超 `20` 个时按 FIFO 施压回收（至少满 `minIdleDuration = 1h`）。
-- 失败封闭：关闭前复查待答对话框、未结算回执与原生空闲状态（`ConfirmIdle`，Codex 与 Antigravity CLI 额外核查 `BackgroundIdle`）；无法确认空闲即保留写者。
-- 进程回收不等于存储可信。`driver.BindingReleased` 只判断是否可释放运行时槽；重复关闭同一 `execution.Session` 保留原存储裁决，不能借此发布或丢弃未核实的草稿。
+默认空闲 `2h`，或超过 `20` 个时按 FIFO 回收空闲满 `minIdleDuration = 1h` 的写者。关闭前复查待答、未结算回执与 `ConfirmIdle`（Codex、Antigravity CLI 另查 `BackgroundIdle`）。无法确认空闲就保留。`driver.BindingReleased` 只决定运行槽释放；重复关闭不改变存储裁决，不发布或丢弃未核实草稿。
 
 ### 本机 MCP 服务（ask_question）
 
-三个原生后端共用 `internal/daemon/backend/questionnaire/form.go` 的问卷状态机；`mogud` 通过[本机 MCP 服务](../internal/daemon/mcp/service.go)按[写者授权](../internal/daemon/mcp.go)为 Pi 与 Codex 提供 `ask_question` 及子会话工具。
+三个后端共用 [`questionnaire.Form`](../internal/daemon/backend/questionnaire/form.go)。[本机 MCP](../internal/daemon/mcp/service.go) 按[写者授权](../internal/daemon/mcp.go)为 Pi 和 Codex 提供问卷及派发工具。
 
 #### 传输与安全
 
-- **按需回环监听。** 单监听绑定 `127.0.0.1:0`（路径 `/mcp`），首个写者授权时启动，最后一个授权撤销后关闭。
-- **Streamable HTTP MCP。** 基于 `github.com/modelcontextprotocol/go-sdk/mcp`，支持有状态 `2025-06-18`、`2025-11-25` 及无状态 `2026-07-28`。
-- **请求校验与取消。** `Host` 须精确匹配监听地址且禁止 `Origin` 头；每个写者持独立不透明会话 ID 与 32 字节随机 Bearer token（SHA-256 常量时间校验）。连接断开或写者退出/关闭撤销授权时，进行中的调用立即取消。
+- 首次授权时监听 `127.0.0.1:0` 的 `/mcp`，最后一次撤权后关闭。`github.com/modelcontextprotocol/go-sdk/mcp` 提供 Streamable HTTP：`2025-06-18`、`2025-11-25` 有状态，`2026-07-28` 无状态。
+- 精确校验 `Host`，拒绝 `Origin`。各写者有独立不透明会话 ID 和 32 字节随机 Bearer 凭据（SHA-256 常量时间校验）。断连或写者退出撤权立即取消在途调用。
+- Codex MCP 仅一次审批。Antigravity CLI 在[验收前](testing.md#遗留问题与验收条件)不注入 MCP。
 
 #### 子会话归属
 
-- **单层直属关系。** 创建时把直属归属（`delegatedBy`）与分叉来源（`parentLogicalId`）分开记录。daemon 按写者授权确定调用方，按持久归属校验角色与目标，不信任工具参数自报身份；只允许一层、不允许脱离。派发与回传复用现有会话、路由与投递账本，不新增公开 RPC 或队列；结果摘要用键控摘要匹配原生历史，不把回复正文写入索引。
-- **按角色提供指引。** 编排指引只写在父会话获准使用的 MCP 工具说明中，不会授予额外权限。移除最后一个配置后，已有子会话的父会话恢复时仍可管理它们，但没有 `create_subagent`。子会话的派发工具只有用于向父会话汇报的 `send_message`，参数仅含 `message`。
-- **派发与追加。** 父会话的 `create_subagent` 和 `send_message` 回执用 `action` 区分主派发（`dispatch`）和追加指令（`steer`），投递结果看 `state`。子会话空闲时可开始新派发；运行中只允许向当前父会话自己的主派发追加。用户轮次、归属不明或不支持追加时返回 `writer_busy`，不会改投新轮次。追加有独立的 `operationId`，只能查账，不能用于中断或归档。父会话中断子会话时，若原生待发队列仅包含已核实的该父会话追加指令，则静默清空且不向父会话返回待发正文；若混入用户输入、后续队列或无法确认归属的条目，则拒绝清空并返回 `writer_busy`，保留给用户按原写者代次与操作 ID 手动停止恢复。
-- **按回执查账。** 投递不确定时，单独传原 `operationId` 调用一次 `list_subagents`，不可混用列表参数。结果的 `subagents` 为空数组，`receipt` 返回该次派发或追加的账本状态，不含原生回执、路由或思考设置。只查本父会话对直属子会话的投递，包括已丢弃草稿的回执；查无记录和无权访问均返回 `subagent_not_found`。查询不启动写者、不读历史、不解除投递围栏。查不到不代表未送达，不要轮询或自动重发。
-- **归档与复用。** 父会话的 `archive_subagent` 须提供直属子会话的 `logicalId` 和最近一次主派发的 `operationId`。与打开和恢复串行，在已有会话的 actor 内检查活动，再原子核验归属、派发终态、后续用户输入和所有投递围栏。父会话补充的 `steer` 仍归原派发；用户直接发送的 `steer` 可能是独立请求，即使已结束也会使旧派发凭证失效。归档仅设置 `hidden`，不启动写者、不删除历史或工作树。用户恢复前拒绝父会话再次派发。
-- **MCP 任务列表。** `list_subagents` 不分页，默认省略已归档且空闲、已结算的子会话。`includeArchived:true` 包含归档历史，归档项标记 `archived:true`。`lastDispatch` 只记录最近一次主派发；即使它已完成，直接用户输入或投递围栏仍可能使子会话显示 `pending:true`。可用 `logicalId` 筛选一个直属子会话。无参数时仍返回完整列表；`compact:true` 仅使用索引和已发布状态，不读原生历史、不查模型目录，`model` 为空，省略结果摘要。
-- **结果长度。** 自动回报的脱敏正文最多 8192 字节，截断时以 `… [truncated]` 结尾。完整列表只在摘要与账本中的摘要哈希匹配时返回 `lastDispatch.summary`，最多 2048 字节，截断时标记 `summaryTruncated:true`。两者均保留完整 UTF-8 字符，索引不存正文。
-- **列表、汇总与整组删除。** 普通 `sessions.list` 在分页前排除直属子会话（仅父会话已被永久删除的旧记录除外；归档或未在当前页不算删除）。客户端用 `sessions.live` 在父行聚合子任务状态，摘要按 `delegatedBy` 分页读取已发布条目与已知派发终态，不打开子会话或读原生历史。创建中会话仍参与归属与删除预检；永久删除父会话须按[删除协议](protocol.md#改名删除与隐藏)先预检再整组确认。
-- **重放过滤与证据。** 过滤仅影响展示，不改投递与原生历史。重放隐藏内部回报须核实原生用户条目游标：Pi 关联首条提交或已确认插入槽位与完整回显，再在已核实历史区间核对唯一原生时间戳（自动重试同），绝不按正文、条数或位置推断。若停止时尚未收到 `HistoryStable`，只在原写者和已核实前缀不变、落盘后缀无分支时保存匹配的回报游标，不推进历史。写者获准的精确工具名只作用于该写者输出；`meta` 按逻辑会话存原生标识不存正文，冷读只查当前投影中的 ID。停止恢复输入与生成交接草稿跳过已确认内部回报；分叉仅向核实复制的原生用户条目传递标记；证据缺失或冲突时保留原文。
-- **配置快照。** [子会话设置](protocol.md#子会话设置)只管理 `delegates`。写盘后发布新快照，每个写者启动时固定一份用于 `create_subagent` 参数说明与后续调用；编辑或删除配置不影响已运行写者。
+`delegatedBy` 记录直属关系，`parentLogicalId` 只记录分叉。只允许一层，不能脱离。按写者授权和持久归属核验角色及目标，不信任自报身份。复用现有路由和账本，不加 RPC 或队列。**子会话只能用 `send_message` 向父会话回报，参数仅 `message`。**
+
+| 父会话操作 | 条件与结果 |
+| --- | --- |
+| `create_subagent` | [`delegates`](protocol.md#子会话设置) 写盘后发布；每个写者启动时固定快照。移除最后一份配置后重开父会话仍可管理已有子会话，但不能新建。工具说明不扩大授权 |
+| `send_message` | 空闲时新派发（`action: dispatch`），运行中只能向自己的主派发追加（`action: steer`）。用户轮次、归属不明或不支持追加时返回 `writer_busy`，不另开轮次。结果看 `state`，追加 ID 只能查账 |
+| `list_subagents` | 不分页。可按 `logicalId` 筛选。`includeArchived:true` 包含默认隐藏的已结算空闲归档项（`archived:true`）。`lastDispatch` 仅指主派发；用户输入或围栏仍可能使 `pending:true`。`compact:true` 仅看索引和已发布状态，`model` 为空，无摘要 |
+| `interrupt_subagent` | 须匹配主派发 `operationId`。只清空全部可确认为该父会话追加的原生队列，不返回正文。混有用户输入、后续队列或归属不明时返回 `writer_busy`，由用户按原代次和操作 ID 恢复 |
+| `archive_subagent` | 提交 `logicalId` 和最近主派发 `operationId`。与打开、恢复串行，在 actor 内查活动，原子核验归属、终态、后续用户输入和围栏。用户追加即使结束也可能使凭证失效。仅设 `hidden`，不启动写者、不删历史或工作树。仅用户恢复后可再派发 |
+
+- **投递不明：** 仅用原 `operationId` 查一次 `list_subagents`。`subagents` 为空，`receipt` 只含本父会话派发或追加的账本状态（含丢弃草稿），无原生回执、路由或思考设置。不启动写者、读历史或解除围栏。`subagent_not_found` 也可能是无权，未查到不代表未送达。禁止轮询或自动重发。
+- **摘要：** 脱敏回报最多 8192 字节，截断加 `… [truncated]`。完整列表仅在键控摘要匹配时给出 `lastDispatch.summary`，最多 2048 字节，截断标 `summaryTruncated:true`。均保留完整 UTF-8 字符，索引不存正文。
+- **展示：** `sessions.list` 分页前排除直属子会话（父已永久删除的旧记录除外）。`sessions.live` 聚合父行状态。汇总按 `delegatedBy` 分页读已发布条目与已知终态，不打开会话或读原生历史。[整组删除](protocol.md#改名删除与隐藏)先预检再确认，含创建中的子会话。
+- **内部回报：** 只过滤展示。Pi 核实首条提交或插入槽位、完整回显及历史区间内唯一原生时间戳（含重试），不按正文、条数或位置猜测。停止前未收到 `HistoryStable` 时，须原写者和已核实前缀不变、后缀无分支才保存匹配游标，不推进历史。工具名授权限该写者；`meta` 按会话存原生 ID，冷读只查当前投影。停止恢复与交接跳过已核实回报，分叉只传递已核实复制条目的标记。证据不足或冲突时保留原文。
 
 #### 问卷契约与处理泵
 
@@ -157,165 +142,145 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 
 #### 各后端问卷接入方式
 
-| 后端 | 代码入口 | 接入通道与核心约束 |
-| --- | --- | --- |
-| Pi | `internal/daemon/backend/pi/`（`mcp.go`、`mcp.mjs`） | 经 `--extension` 注入临时 `mogu.js` 与 `0600` `connection.json`（按工具名过滤，如 `mcp__mogu__ask_question`；无可用工具或设 `--no-mcp` 时跳过）；注册隐藏服务 `"mogu"` 直接暴露获准工具，`ask_question` 经 `questionnaire.Inbox` + `questionnaire.Form` 弹出，无需额外审批。 |
-| Codex | `internal/daemon/backend/codex/`（`questions.go`、`dialogs.go`、`mcp.go`、`mcp_approval.go`） | **原生问卷：** 未禁用 `request_user_input` 时，在 `thread/start`/`thread/resume` 的写者级 `config` 启用 `features.default_mode_request_user_input = true`，将 `item/tool/requestUserInput`（1–16 题，拒 `isSecret: true`）映射到 `questionnaire.Form` 并按原问题 ID 回填 `answers`。<br>**本机 MCP：** 按写者经 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`（`tool_timeout_sec: 86400`），用 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联 `mcpCall`，将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，回复省略 `_meta` 防持久化授权）。 |
-| Antigravity CLI | `internal/daemon/backend/agy/elicitation.go` | 固定发 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`（见 [MCP 验收条件](testing.md#遗留问题与验收条件)）。ACP `initialize` 仅声明 `clientCapabilities.elicitation.form: {}`（不声明 `url`），将 `elicitation/create`（`mode: "form"`，支持单/多选、文本、布尔与可选/默认值）经 `questionnaire.Form` 转为通用问卷并按 Schema 回传 `accept` / `decline` / `cancel`；URL 模式、密码字段或复杂嵌套 Schema 直接返回 `-32602`。 |
+- **Pi**（`mcp.go`、`mcp.mjs`）：用 `--extension` 注入临时 `mogu.js` 与 `0600` 的 `connection.json`。过滤 `mcp__mogu__ask_question` 等工具；全关或 `--no-mcp` 时跳过。隐藏服务 `"mogu"` 只暴露授权工具，问卷无额外审批。
+- **Codex 原生**（`questions.go`、`dialogs.go`）：除非禁用 `request_user_input`，`thread/start`、`thread/resume` 在写者 `config` 设 `features.default_mode_request_user_input = true`。`item/tool/requestUserInput` 限 1–16 题，拒绝 `isSecret: true`，按原题 ID 返回 `answers`。
+- **Codex MCP**（`mcp.go`、`mcp_approval.go`）：`config.mcp_servers` 注入 `"mogu_<rand>"`（`tool_timeout_sec: 86400`）。用 `_meta` 的 `threadId`、`turn_id`、`callId` 及完整参数匹配 `mcpCall`。`mcpServer/elicitation/request` 仅弹 5 分钟一次性确认（`CanApproveOnce: false`），回复不带 `_meta`，不持久授权。
+- **Antigravity CLI**（`elicitation.go`）：`mcpServers: []`，不调用 `OpenRequest.IssueMCP`。ACP `initialize` 仅声明 `clientCapabilities.elicitation.form: {}`。`elicitation/create` 的 `mode: "form"` 支持单选、多选、文本、布尔、可选和默认值，按类型返回 `accept`、`decline`、`cancel`。`url`、密码或复杂嵌套返回 `-32602`。
 
 ### 插件、工具视图与 Worker
 
-受控求值停留在 `mogud`（`internal/daemon/plugin/`、`internal/daemon/toolview/`），终端（TUI）与 Web 保持纯声明式渲染；编写与配置见[插件](plugins.md)、[工具视图](tool-views.md)与[通知](notifications.md)。
-
-- **受限 Lua 宿主。** 插件运行在 `mogud` 的 Lua 5.1（`gopher-lua`）沙箱中，须在 `mogud.json` 显式启用；开放受限标准库，单次操作限时 100ms，配置与状态文件严格 `0600`。插件只产出语义内容块（详情面板/命令面板、会话摘要），布局、焦点与键盘导航归客户端。
-- **插件换代。** 新 VM 完成 `onLoad` 后发布，任务可以入队；同一插件的旧 VM 完成 `onUnload` 后新 VM 才消费任务。不同插件独立运行。摘要失效回调不阻塞 VM，`Manager.Close` 等待所有 VM 与已发出的回调退出。
-- **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 一次性编译为静态匹配与投影规则，实时轮次与冷读历史均在 Go 侧求值，渲染期绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同后端和工具时，即使条件未命中也覆盖内置 `@host` 卡片）；客户端始终保留查看原始入参与输出的入口。
-- **Worker 拆分。** 原生 Codex 协作调用使用唯一内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）；Pi Worker 无内置视图，启用可选插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 即获得批次卡片、按需详情页与用量投影。
+- [Lua 插件](plugins.md)由 `internal/daemon/plugin/` 管理。`mogud.json` 显式启用，Lua 5.1 沙箱单次限 100ms，配置和状态 `0600`。新 VM 完成 `onLoad` 即可排队，同插件旧 VM 完成 `onUnload` 后再消费。`Manager.Close` 等待 VM 和回调退出。
+- [工具视图](tool-views.md)在 `onLoad` 编译，`internal/daemon/toolview/` 用纯 Go 投影，历史和渲染不回调 Lua。先选提供者再判断条件，保留原始输入输出入口。原生 Codex 协作使用 `@host` [`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)，Pi Worker 需[可选插件](../examples/plugins/worker.lua)。
 
 ## English
 
 <a id="mogu-architecture"></a>
 [简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Backends](backends.md#english) · [Protocol](protocol.md#english)
 
-The background service (`mogud`) owns native backend processes, the session index, and the delivery ledger; the terminal client (`mogu`, TUI), Web (`web/`), and third-party clients interact solely over the [public protocol](protocol.md#english) and maintain their own UI state.
-
 ### System topology
 
-Each state directory runs a single `mogud` daemon (`cmd/mogud/`) started by an operator or systemd and guarded by `daemon.lock`; clients (`cmd/mogu/`, `web/`) never spawn or manage the daemon, read host files directly, or use private channels.
+`mogud` manages processes, session identity, and delivery receipts. `mogu`, Web, and third-party clients use only the [public protocol](protocol.md#english). They never launch services or backends or read host files directly.
 
 ```text
-+--------------------+   +--------------------+   +--------------------+
-|  mogu (Go TUI)     |   |  web/ (Web SPA)    |   |  3rd-party client  |
-+---------+----------+   +---------+----------+   +---------+----------+
-          | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
-          | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v17           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v17           |
-          +------------------------+------------------------+
-                                   v
-+----------------------------------------------------------------------+
-| mogud (single daemon per state directory via daemon.lock)            |
-|  - Execution coordinator & delivery ledger (index.sqlite, WAL)       |
-|  - Peer backend adapters: Pi RPC | Codex App Server | AGY ACP        |
-|  - Lua 5.1 plugin host + Go declarative toolview evaluator           |
-|  - Loopback MCP (127.0.0.1:0 /mcp): ask_question and subagent tools  |
-+---------------+-------------------------+----------------------------+
-                | native RPC / JSONL      | stdio / JSONL (Codex, AGY)
-                v                         v
-        +---------------+         +-------------------------------+
-        | Pi processes  |         | Codex / Antigravity CLI procs |
-        +---------------+         +-------------------------------+
+mogu (TUI) ─────── daemon.sock or TCP ──┐
+Web / third party ─ TCP /ws, /pair ─────┤
+                                      mogud
+               ┌────────────────────────┼──────────────────────┐
+         Catalog + ledger         Backend adapters        Lua / tool views
+           SQLite + WAL          Pi / Codex / agy             Local MCP
 ```
 
-- **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`; credentials and auth hashes never enter logs or errors. On Linux, each Pi writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
-- **Peer backends and capabilities.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are equal peers under `internal/daemon/backend`; Fake backends are test-only. Daemon core and clients branch on declared capabilities, never on backend or model-provider identity.
+- An operator or systemd starts `cmd/mogud`. One service per [state directory](configuration.md#state-directory-and-security), guarded by `daemon.lock`. Directory mode `0700`; `daemon.json`, `token`, and `paired-devices.json` use `0600`. No credentials or auth hashes in logs or errors.
+- Pi RPC, Codex App Server, and Antigravity CLI (`agy acp`) are peers. Core and clients check capabilities, not backend or provider names. Fake backends are for tests only.
+- On Linux each Pi writer has a separate subreaper launched via `/proc/self/exe`. It reaps detached tool children before handoff. Sessionless probes run directly.
 
 #### Transports and state ownership
 
-| Transport | Endpoint & subprotocol | Auth & invariants |
-| --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v17` | Local TUI authenticates with the master token; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v17`) | Noise `NNpsk0` + paired device credentials (`AuthVersion = 3`, via `/pair`). No plaintext fallback; never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
-
-| Owner | State and responsibilities |
+| Channel | Contract |
 | --- | --- |
-| `mogud` | Native agent processes, registered projects, SQLite catalog (`sessions/index.sqlite`), operation receipts and tail fences, Lua plugins and state, backend tool disables, plan quota toggles, shared history snapshots. |
-| Clients (`mogu`, `web/`) | Open tabs, drafts, scroll and fold positions, themes, model/thinking/speed preferences, active view caches, and Sidebar/Inspector layout. |
+| Same-user terminal | `/ws` over `daemon.sock` (`0600`): `mogu.rpc.v17` and a private local credential |
+| TCP `/ws` | `mogu.noise.v1` + `mogu.rpc.v17`, Noise `NNpsk0`, `AuthVersion = 3`. Paired device or temporary trusted embedded Web credential, never the local master token |
+| TCP `/pair` | `mogu.noise.v1`, PIN and six-digit code comparison on both ends. Issue device credentials only on host approval |
+| Service | `sessions/index.sqlite` stores identity, projections, and the `operationId` ledger. The native backend owns history, raw tool data, and account credentials |
+| Clients | Labels, drafts, themes, model and thinking preferences, UI state, and device credentials |
 
-Web clients look up receipts by the original `operationId`. Reconnects, subscriptions, and manual checks share an in-flight read only for the same connection generation, tab instance, and operation. Subsequent checks read again without resubmitting input.
+Never fall back to plaintext TCP or erase credentials on an unauthenticated `4401`. See [transport encryption](protocol.md#transport-encryption) and [pairing](configuration.md#pairing-and-remote-access).
 
 ### Module boundaries
 
-Dependency direction and backend neutrality are enforced by `internal/archtest/` ([`deps_test.go`](../internal/archtest/deps_test.go) walks full-module `go list -deps` transitive closures; [`backend_test.go`](../internal/archtest/backend_test.go) and [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) parse Go source ASTs including untracked files and non-matching build tags) and [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) (all uncompiled production Web assets and TS/JS ASTs). Update `internal/archtest` whenever adding a package.
+Check [`internal/archtest/`](../internal/archtest/) before adding packages or dependencies:
 
-| Layer / rule | Enforced contract |
+- [`deps_test.go`](../internal/archtest/deps_test.go) checks transitive `go list -deps` closures. Paths below omit `internal/`.
+- [`backend_test.go`](../internal/archtest/backend_test.go) and [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) check Go ASTs, including untracked files and other build tags. The [Web guard](../web/tests/backend-boundary.test.ts) checks production assets and TS/JS ASTs.
+
+| Area | Allowed in-module dependencies |
 | --- | --- |
-| Shared contracts | `internal/view` has zero module dependencies; `internal/proto` imports only `internal/view`; `internal/secure/...` imports only `internal/proto` and `internal/view`; `internal/endpoint` imports only `internal/proto`, `internal/view`, and `internal/statefile`. |
-| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/mcp/...`, `internal/daemon/backend/activity`, `internal/daemon/backend/fsutil`, `internal/daemon/backend/procutil`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`; `internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`. |
-| TUI sidebar | Within this module, [`internal/tui/sidebar`](../internal/tui/sidebar/) depends only on `internal/proto` and `internal/view`. It uses neither Bubble Tea nor Lip Gloss. It handles ordering, project membership, activity, and field merges for matched rows. The TUI root owns host selection, identity matching, paging, and action targets. The [Web “In progress” list](../web/src/features/sidebar/projection.ts) sorts by `liveIndex` within each host, without the TUI's first-turn time fallback. |
-| Transcript display | [`internal/daemon/transcript`](../internal/daemon/transcript/) depends only on `internal/view` within this module. It handles tool summaries, deferred markers, text previews, and JSON byte budgets. The daemon root selects tool views and manages paging, subscriptions, and asynchronous loading. |
-| File preview and Git worktrees | [`internal/daemon/preview`](../internal/daemon/preview/) and [`internal/daemon/worktree`](../internal/daemon/worktree/) import no other packages in this module. The former reads and validates files; the latter verifies membership, creates worktrees, and supplies checkout identity evidence before removal. The daemon root owns session authorization, concurrency limits, pre-reply preview checks, restricted Git process launch, deletion fences, and wire conversion. |
-| Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea; `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
-| Single-home dependencies | Direct imports of `modernc.org/sqlite` are limited to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` (transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`). `gopher-lua` is limited to `internal/daemon/plugin/...`, and only `internal/daemon` may bridge it. Direct imports of `github.com/modelcontextprotocol/go-sdk` are limited to `internal/daemon/mcp/...`. Production packages cannot import `internal/require`, `internal/secure/securetest`, or `internal/daemon/driver/drivertest`. |
-| Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend`, `session`, or the public wire package `internal/proto`, even transitively. Neither `execution` nor `catalog` imports the other, and `driver` depends on neither. An AST check forbids raw `"type"` map wire envelopes in neutral packages. |
-| Backend & provider isolation | Go files outside the backend tree cannot import `internal/daemon/backend/<subpkg>` (except `tooldefs` and `fixtureImports` test allowlists in `backend_boundary_test.go`). Production Go outside the backend tree and all production Web sources must not hardcode backend kinds or model provider names (kinds are derived from `internal/daemon/backend/*.go` filenames). |
-| Adapter dependencies | Only `backend/<kind>.go` assembles its adapter. Implementations may use their own subpackages and shared helpers, never a sibling adapter even through a helper. `backend` does not depend on `catalog`, `execution`, `handoff`, `plugin`, `preview`, `toolview`, `transcript`, or `worktree`. The daemon root, execution controller and catalog use named capabilities rather than declaring methods in type assertions or type switches. |
+| `view` and `proto` | `view` has none; `proto` imports only `view`. `secure/...` can use both; `endpoint` can also use `statefile` |
+| `filematch`, `maputil`, `statefile`, `version`, `require`, `tui/threads`, `examples/...` | None |
+| `daemon/{handoff,preview,worktree}`, `daemon/plugin/...`, `daemon/mcp/...`, `daemon/backend/{activity,fsutil,procutil,tooldefs}`, `daemon/driver/contextdata` | None |
+| `daemon/quota`, `daemon/toolview`, `daemon/transcript` | Respectively `statefile`; `view` and `daemon/backend/tooldefs`; only `view` |
+| `daemon/backend/pi/native`, `daemon/backend/stdiorpc` | Respectively `daemon/driver/contextdata` and `daemon/backend/procutil` |
+| [`tui/sidebar`](../internal/tui/sidebar/) | Only `proto` and `view`. No Bubble Tea or Lip Gloss. Sorts, groups by project, and merges activity and matched rows. Selection, matching, paging, and actions stay above it. [Web](../web/src/features/sidebar/projection.ts) uses per-host `liveIndex` without the first-turn fallback |
+
+- **Service and clients:** `cmd/mogud` and `daemon/...` exclude `client`, `tui`, and Bubble Tea. `cmd/mogu`, `tui/...`, and `client` exclude `daemon`. `client` also excludes `tui` and Bubble Tea.
+- **Libraries:** Only `daemon/catalog` and read-only `daemon/backend/agy/store` directly import `modernc.org/sqlite`. Its closure is limited to `daemon/catalog/...`, `daemon/backend/agy/...`, `daemon/backend`, `daemon`, and `cmd/mogud`. Only plugins use `gopher-lua`, bridged by `daemon`. Only MCP directly imports `github.com/modelcontextprotocol/go-sdk`. No production imports of `require`, `secure/securetest`, or `daemon/driver/drivertest`.
+- **Neutral core:** `driver`, `execution`, and `catalog` exclude `backend`, `session`, and `proto`, and never assemble raw `"type"` envelopes. `execution` and `catalog` are independent; `driver` imports neither. The daemon root, execution, and catalog check named capability interfaces only.
+- **Adapters:** Production Go outside adapters and production Web never hard-code backend or provider names. Backend IDs come from `internal/daemon/backend/*.go` filenames. No external imports of `internal/daemon/backend/<subpkg>` except `tooldefs` and test `fixtureImports`. Only `backend/<kind>.go` assembles its adapter. Helpers can't access sibling adapters. `backend` excludes `catalog`, `execution`, `handoff`, `plugin`, `preview`, `toolview`, `transcript`, and `worktree`.
+- **Daemon root:** Owns authorization, concurrency limits, restricted Git processes, preview rechecks, deletion fences, wire conversion, view selection, paging, subscriptions, and async loading. [Preview](../internal/daemon/preview/), [worktree](../internal/daemon/worktree/), and [transcript](../internal/daemon/transcript/) handle file checks, worktree membership and identity, and rendering budgets respectively.
 
 #### Pre-1.0 evolution policy
 
-- No legacy storage formats, protocol fallbacks, or in-place migration code are kept; incompatible protocol changes bump `proto.Version` and reject mismatches at handshake, while receivers ignore unknown fields and events within a version.
-- Three invariants never break: reading native Pi, Codex, and Antigravity CLI histories; preserving the delivery ledger; taking a consistent atomic backup before any destructive catalog rebuild.
+No legacy migrations, protocol fallback, compatibility aliases, or dual writes. Bump `proto.Version` on breaking changes and update clients together. Ignore unknown fields and events within a version. Preserve native history reads and delivery deduplication. Take [consistent backups](configuration.md#backup-and-restore) before destructive rebuilds. Reject corruption or unknown formats.
 
 ### Session model and delivery ledger
 
-Core implementation lives under `internal/daemon/` in `catalog/`, `execution/`, and `handoff/`.
+Within `internal/daemon/`, `catalog/` owns persistent identity and receipts, `execution/` handles execution and delivery, and `handoff/` builds handoff drafts.
 
 #### Lifecycles: logical session, handle, and writer
 
-- **Logical session (`logicalId`).** Persistent identity in the catalog across restarts and reconnects. Each `sessions` row binds at most one optional native reference (`catalog.NativeRef`, enforced by `CHECK` and `UNIQUE(native_key)`); unpublished drafts may lack one, and multiple instance aliases never create multiple native sessions.
-- **Handle (`session`).** Temporary client-facing RPC/subscription binding that can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, `files` in [`handle_registry.go`](../internal/daemon/handle_registry.go)) stay separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only via `recoveryHandle` or `files` for recovery and conflict guards.
-- **Native writer (`execution.Session`).** Live backend process with a monotonically increasing `bindingEpoch`. At most one writer per native session inside a single daemon; cold reads never start or revive a writer, and no cross-process session lock is held.
+| Object | Identity and limits |
+| --- | --- |
+| Logical session | `logicalId` survives restarts and reconnects. A `sessions` row binds at most one `catalog.NativeRef` (`CHECK`, `UNIQUE(native_key)`). Unpublished drafts may lack a reference. Aliases don't create sessions |
+| Handle (`session`) | Temporary RPC/subscription binding. Can outlive writers. Lookup indexes ([`handles`, `byLogical`, `files`](../internal/daemon/handle_registry.go)) differ from display projections (`live`, `listed`). Private drafts stay out of `byLogical`; only `recoveryHandle` or `files` support recovery and conflict detection |
+| Writer (`execution.Session`) | Monotonic `bindingEpoch`. One writer per native session, no cross-process session lock. Cold reads don't start writers. Unsubscribing doesn't stop tasks; subscribing doesn't keep writers alive |
 
-Each handle's actor owns its runtime state, `execution.Controller` owns the writer slot, and `catalog` persists receipts. Turn completion, receipt persistence, and writer idleness are independent facts. Backend queries run outside the actor and discard stale results by checking ownership, generation, and event sequence. The `askActor` deadline covers handoff and reply. Expired reads that have not started are skipped; a caller leaving does not roll back a commit already in progress.
+Each handle actor owns runtime state, `execution.Controller` manages writer slots, and `catalog` saves receipts. Turn completion, receipt persistence, and writer idleness are independent. Query backends outside the actor and recheck ownership, epoch, and event sequence on return. `askActor` deadlines cover handoff and reply. Skip expired reads that haven't started; don't undo started submissions.
 
 #### Storage ownership and catalog
 
-Native backends own transcripts; `mogud` never stores transcript bodies or splices histories together:
+`sessions/index.sqlite`: WAL, one writer and at most four readers, `application_id = 0x4d4f4755`, schema 14.
 
-- `sessions/index.sqlite` (schema v14, `application_id = 0x4d4f4755`, WAL, 1 writer + up to 4 read-only connections) holds three tables: `sessions` (logical identity, sole native binding, settings certificate), `operations` (delivery/creation ledger, dispatch time, tail fence, active creation intent), and `meta` (digest key, list generation, discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can cold-read, while writes go only to the recorded owner.
-- Damaged indexes, mismatched application IDs, and unsupported versions are rejected. Older v1–v13 indexes are backed up consistently and integrity-checked before rebuilding an empty v14 index, then sessions are rediscovered from native history without migrating old ledgers. See [Backup and restore](configuration.md#backup-and-restore).
+- `sessions` stores identity, native bindings, and settings proofs. Aliases aren't persisted. Enabled instances sharing type and storage can cold-read; only the owner writes.
+- `operations` stores delivery and creation records, dispatch times, tail fences, and creation intents. `meta` stores digest keys, list generations, and discovery-root fingerprints.
+- Reject corruption, wrong application IDs, and unknown versions. Back up and integrity-check v1–v13 before starting an empty catalog. Rediscovery can't recover old IDs or receipts.
 
 #### Delivery ledger and crash recovery
 
-A timeout or writer crash never proves user input was not delivered:
-
-- Before dispatch, `RegisterOperation` records an idempotency entry keyed by an HMAC-SHA256 `request_digest`.
-- If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` with `terminal_unknown`); `mogud` never auto-resends.
-- Only the original successful transition to `send_attempting` authorizes dispatch. Reading that state back does not. A failed receipt write retries only the ledger update. A late ACK provides evidence for its own operation without reviving a detached turn.
-- Lifting a tail fence requires cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement paired with native idle proof.
+1. `RegisterOperation` uses `operationId` and an HMAC-SHA256 `request_digest` for idempotency.
+2. Only the first successful write of `send_attempting` authorizes dispatch. Reading it back doesn't. Retry failed receipt persistence only. Late ACKs can't recreate detached turns.
+3. Timeouts and writer exits can leave `unknown` or `accepted` + `terminal_unknown`. **[Check receipts](protocol.md#routed-submissions) by original ID. Never resend automatically.**
+4. Clear a tail fence only through cold reconciliation (Pi `driver.BranchEvidence`, Codex `driver.ReceiptEvidence`) or explicit confirmation plus native idle proof.
 
 #### Direct submission and native injection
 
-`session.submit` is the sole send entry point; the daemon keeps no waiting queue, and `session.abort` never stages input for later:
-
-- Idle sessions start a turn with the requested `routeId`, optional `thinking`, and optional `speed`; active runs allow only native injection matching `activeRoute` and `activeThinking` (no `speed`, no settings change), rejecting mismatches before writing. See [Routed submissions](protocol.md#routed-submissions) for per-backend steering behavior.
-- New submissions are blocked during stop checks; the daemon rechecks writer and target before stopping, and attempt identity and stop state before writing. After `send_attempting`, a stop never proves non-delivery. `pendingOperations` tracks receipts only, never scheduling.
-- Control operations (`session.compact`, cold `session.commands` opening, `session.fork`) do not queue: manual compaction runs immediately only on a live, idle, published writer (cold sessions and unpublished drafts fail with `unavailable` without starting a writer), at most one compaction may be active per session, and conflicting concurrent requests fail immediately with `busy` (except `session.fork`, which keeps `unavailable` / `fork_changed` so callers re-select the turn).
+- `session.submit` is the only entry. Idle turns use `routeId` and optional `thinking` and `speed`. Running turns accept native injection only with matching `activeRoute` and `activeThinking`, no `speed` or settings changes.
+- No daemon queue. `session.abort` doesn't buffer input; `pendingOperations` tracks receipts only. Reject submissions during stop checks. Recheck writer and target before stopping, attempt and stop state before writing. Stopping after `send_attempting` doesn't prove non-delivery.
+- `session.compact`, cold-open `session.commands`, and `session.fork` never queue. One manual compaction per session, only for published live idle writers. Otherwise `unavailable` without starting a writer. Conflicts return `busy`; forks use `unavailable` / `fork_changed` to request reselection.
 
 #### Cross-instance handoff
 
-A logical session permanently belongs to one instance; `session.submit` cannot redirect it. `internal/daemon/handoff` and `internal/daemon/native_handoff.go` use read-only `session.handoff` to read a verified, consistent source snapshot and produce a bounded (default `32 KiB`, configurable via `handoff.maxBytes`), redacted Markdown draft (replacing ambiguous messages with `[redacted]`) for the client's New session composer and explicit user submission. It never starts a target writer, sends a prompt, or mutates the source session; see [Handoff disclosure](protocol.md#handoff-disclosure).
+[`native_handoff.go`](../internal/daemon/native_handoff.go) uses read-only `session.handoff` on a consistent snapshot to prepare redacted Markdown. Ambiguous messages become `[redacted]`. `handoff.maxBytes` defaults to `32 KiB`. No source changes, rebinding, target startup, or submission. Clients show [disclosures](protocol.md#handoff-disclosure) and confirm before replacing drafts. Users review and submit explicitly.
 
 #### Idle writer release
 
-Writer lifetime is decoupled from subscriptions: unsubscribing never cancels a run, and staying subscribed never keeps a writer alive.
-
-- Writers become eligible after a `2h` default idle timeout, or earlier via FIFO eviction when more than `20` idle writers are open (respecting `minIdleDuration = 1h`).
-- Fail-closed: before shutting down a writer, `mogud` rechecks pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus `BackgroundIdle` on Codex and Antigravity CLI), retaining the writer whenever idle cannot be confirmed.
-- Reaping a process does not establish storage integrity. `driver.BindingReleased` determines only whether the runtime slot can be released. Repeated closes of an `execution.Session` preserve the original storage verdict and cannot authorize publishing or discarding an unverified draft.
+Release after `2h` idle or, above `20` idle writers, in FIFO order after `minIdleDuration = 1h`. Recheck dialogs, unsettled receipts, and `ConfirmIdle` (also `BackgroundIdle` for Codex and Antigravity CLI). Keep writers if idle is uncertain. `driver.BindingReleased` only decides slot release. Repeated closes can't change storage verdicts or publish or discard unverified drafts.
 
 ### Local MCP server (ask_question)
 
-All three native backends share the questionnaire state machine in `internal/daemon/backend/questionnaire/form.go`; `mogud` serves `ask_question` and subagent tools to Pi and Codex via the [local MCP server](../internal/daemon/mcp/service.go) using [per-writer grants](../internal/daemon/mcp.go).
+All three backends share [`questionnaire.Form`](../internal/daemon/backend/questionnaire/form.go). [Local MCP](../internal/daemon/mcp/service.go) provides questionnaires and delegation to Pi and Codex under [per-writer grants](../internal/daemon/mcp.go).
 
 #### Transport and security
 
-- **On-demand loopback listener.** One HTTP listener binds `127.0.0.1:0` at `/mcp`, starts on the first writer grant, and shuts down when the last grant is revoked.
-- **Streamable HTTP MCP.** Built on `github.com/modelcontextprotocol/go-sdk/mcp`, supporting stateful `2025-06-18` and `2025-11-25` plus stateless `2026-07-28`.
-- **Validation and cancellation.** `Host` must exactly match the bound listener and `Origin` is forbidden. Each writer gets an opaque session ID and a 32-byte random Bearer token checked via constant-time SHA-256 comparison. Disconnects or writer exit/close revoke the grant and cancel in-flight calls immediately.
+- The first grant opens `/mcp` on `127.0.0.1:0`. The last revocation closes it. `github.com/modelcontextprotocol/go-sdk/mcp` serves Streamable HTTP: stateful `2025-06-18` and `2025-11-25`, stateless `2026-07-28`.
+- Require exact `Host`, reject `Origin`. Each writer gets an opaque session ID and a random 32-byte Bearer credential (constant-time SHA-256 check). Disconnects or revocation on writer exit cancel in-flight calls immediately.
+- Codex MCP approvals are one-time only. No Antigravity CLI MCP injection until [acceptance criteria](testing.md#open-issues-and-acceptance-criteria) pass.
 
 #### Subagent ownership
 
-- **Single-level ownership.** Creation stores direct ownership (`delegatedBy`) separately from fork ancestry (`parentLogicalId`). The daemon identifies callers from writer grants and verifies role and target against durable ownership rather than tool arguments; only one level is permitted, with no detachment. Dispatch and replies reuse sessions, routes, and the delivery ledger (no new public RPC or task queue); keyed digests match summaries against native history without persisting reply text in the index.
-- **Role-specific guidance.** Orchestration guidance lives in the descriptions of the parent's granted MCP tools and adds no permissions. After the last profile is removed, a resumed parent with existing children can still manage them but has no `create_subagent`. A child's only delegation tool is `send_message` for reporting to its parent; it takes only `message`.
-- **Dispatch and steer.** Receipts from the parent's `create_subagent` and `send_message` distinguish primary dispatches (`action`: `dispatch`) from follow-up instructions (`steer`). Check `state` for delivery. An idle child can start a new dispatch. While it is running, the parent can steer only its own active primary dispatch. A user turn, ambiguous ownership or lack of steering support yields `writer_busy`, never a fallback to a new turn. A steer's own `operationId` is for lookup only, not interruption or archiving. When a parent interrupts a child, native pending queues are cleared silently (never returning queued text to the parent) only if every pending entry is positively identified as that parent's delegated steer; if user input, follow-up entries, or unattributed slots remain, clearing is refused with `writer_busy` and kept for manual stop recovery under the same writer epoch and operation ID.
-- **Receipt lookup.** If delivery is uncertain, call `list_subagents` once with the original `operationId` alone, without any list options. The result has an empty `subagents` array and a `receipt` with the ledger status of that dispatch or steer, excluding the native receipt, route and thinking settings. Only the parent's own submissions to direct children qualify, including receipts for discarded drafts. Missing and unauthorized records both yield `subagent_not_found`. Lookup never starts a writer, reads history or clears a delivery fence. A missing receipt does not prove non-delivery. Do not poll or automatically resend.
-- **Archiving and reuse.** The parent's `archive_subagent` requires a direct child's `logicalId` and latest primary dispatch `operationId`. It serializes with open and restore, checks activity in the existing actor if any, then atomically verifies ownership, terminal state, subsequent user input and all delivery fences. A parent's `steer` belongs to the original dispatch. A direct user `steer` can start an independent request, so it invalidates the earlier dispatch for archiving even after it settles. Archiving only sets `hidden`; it neither starts a writer nor removes history or worktrees. Parent dispatch is blocked until the user restores the child.
-- **MCP task list.** `list_subagents` is unpaginated and skips settled idle archives by default. Use `includeArchived:true` to see archived history. Archived rows carry `archived:true`. The `lastDispatch` field describes only the latest primary dispatch. Even after it completes, direct user input or a delivery fence can keep the child marked `pending:true`. Filter by `logicalId` for one direct child. With no arguments the list still includes full details. With `compact:true` it uses only the index and published status, reads no native history or model catalog, leaves `model` empty and omits result summaries.
-- **Result lengths.** The sanitized automatic report body is capped at 8192 bytes and ends in `… [truncated]` when shortened. The full list returns `lastDispatch.summary` only when its digest matches the ledger. The summary is capped at 2048 bytes and marked `summaryTruncated:true` when shortened. Both preserve complete UTF-8 characters. The index stores no body text.
-- **Listing, aggregation, and group deletion.** Ordinary `sessions.list` queries exclude direct children before pagination (except legacy records whose parent is permanently deleted; archiving or page omission does not qualify). Clients aggregate child activity on the parent row via `sessions.live`, paging published entries and known dispatch outcomes by `delegatedBy` without opening children or reading native history. Pending creations still count for ownership and deletion preflight; permanent parent deletion requires group preflight and confirmation under the [deletion protocol](protocol.md#renaming-deleting-and-hiding-sessions).
-- **Replay filtering and evidence.** Filtering affects presentation only, never delivery or native history. Hiding internal reports on replay requires a verified native user cursor: Pi pairs the prompt or acknowledged steering slot with a completed echo and a unique native timestamp in the verified interval (including retries), never inferring from text, counts, or position. If Stop precedes `HistoryStable`, matching report cursors are saved only for an unbranched append to the same verified prefix under the same writer, without advancing history. A writer's exact tool grant applies only to its own output; `meta` stores native identifiers per logical session without bodies, and cold reads query only projected IDs. Stop recovery and handoff drafts skip identified internal reports; forks propagate markers only to verified copied native user entries; missing or conflicting evidence leaves originals visible.
-- **Configuration snapshot.** [Subagent settings](protocol.md#subagent-settings) manage only `delegates`. After a file write, the daemon publishes a new snapshot; each writer captures one at startup for both the `create_subagent` schema and subsequent calls, so later edits or deletions never redirect running writers.
+`delegatedBy` records direct ownership; `parentLogicalId` records forks only. One level, no detaching. Verify roles and targets from writer grants and persistent ownership, never self-reported identity. Reuse routing and the ledger; no new RPCs or queues. **Children can only report to their parent via `send_message` with `message` alone.**
+
+| Parent operation | Conditions and result |
+| --- | --- |
+| `create_subagent` | Publish [`delegates`](protocol.md#subagent-settings) after saving. Each writer pins the snapshot at startup. After removing all profiles, reopened parents can still manage children but not create new ones. Tool descriptions grant no permissions |
+| `send_message` | Dispatch when idle (`action: dispatch`); while running, steer only the parent's own dispatch (`action: steer`). User turns, uncertain ownership, or unsupported steering return `writer_busy` without starting a turn. Check `state`. Steer IDs are for lookups only |
+| `list_subagents` | Unpaged. Filter by `logicalId`. `includeArchived:true` includes otherwise hidden settled idle archives (`archived:true`). `lastDispatch` covers primary dispatch only. User input or fences may still set `pending:true`. `compact:true` uses only indexed and published state, with empty `model` and no summary |
+| `interrupt_subagent` | Match the primary `operationId`. Clear the native queue only if every item is a verified parent steer. Never return queued text. Mixed user input, follow-ups, or uncertain ownership return `writer_busy` for user recovery with the original epoch and operation ID |
+| `archive_subagent` | Supply `logicalId` and the latest primary `operationId`. Serialize with open and restore, check activity in the actor, then atomically check ownership, terminal state, later user input, and fences. Even completed user steers may invalidate the proof. Set `hidden` only, without starting a writer or deleting history or worktrees. Only user restoration allows reuse |
+
+- **Uncertain delivery:** Call `list_subagents` once with only the original `operationId`. Empty `subagents`; `receipt` contains only this parent's dispatch or steer state (including discarded drafts), no native receipts, routing, or thinking settings. No writer, history read, or fence release. `subagent_not_found` can also mean no access. Absence doesn't prove non-delivery. Never poll or resend automatically.
+- **Results:** Redacted reports cap at 8192 bytes with `… [truncated]`. Full lists include `lastDispatch.summary` only on a keyed digest match, capped at 2048 bytes with `summaryTruncated:true`. Both preserve whole UTF-8 characters. No text in the index.
+- **Display:** `sessions.list` excludes direct children before paging except old records with permanently deleted parents. `sessions.live` aggregates parent status. Summaries page by `delegatedBy` over published rows and known terminal states without opening sessions or reading native history. [Group deletion](protocol.md#renaming-deleting-and-hiding-sessions) requires preflight then confirmation, including children being created.
+- **Internal reports:** Filter display only. Pi verifies initial submission or insertion slot, full echo, and a unique native timestamp in verified history (including retries). Never infer from text, count, or position. Before `HistoryStable`, save a matching cursor at stop only for the original writer with unchanged verified prefix and unbranched suffix. Don't advance history. Tool-name grants are writer-specific. `meta` stores native IDs by session; cold reads check current projection IDs only. Stop recovery and handoff skip verified reports. Forks inherit marks only for verified copies. Keep original text if evidence is missing or conflicting.
 
 #### Question contract and pump
 
@@ -330,17 +295,12 @@ Shared `questionnaire.Form` handles answering, navigation, validation, and confi
 
 #### Backend questionnaire integration
 
-| Backend | Code entry points | Channel and key constraints |
-| --- | --- | --- |
-| Pi | `internal/daemon/backend/pi/` (`mcp.go`, `mcp.mjs`) | Injects an ephemeral `mogu.js` extension and `0600` `connection.json` via `--extension` (filtered per tool, e.g. `mcp__mogu__ask_question`; skipped if none remain or `--no-mcp` is set). Registers hidden server `"mogu"` exposing granted tools directly; `ask_question` opens via `questionnaire.Inbox` + `questionnaire.Form` with no extra approval prompt. |
-| Codex | `internal/daemon/backend/codex/` (`questions.go`, `dialogs.go`, `mcp.go`, `mcp_approval.go`) | **Native:** unless `request_user_input` is disabled, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start`/`thread/resume`, maps `item/tool/requestUserInput` (1–16 questions, rejects `isSecret: true`) onto `questionnaire.Form`, and encodes `answers` by original question ID.<br>**Local MCP:** injects ephemeral random server `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `mcpCall` via `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments, and maps `mcpServer/elicitation/request` to a one-time 5-minute confirm dialog (`CanApproveOnce: false`; reply omits `_meta` so permanent approval is never persisted). |
-| Antigravity CLI | `internal/daemon/backend/agy/elicitation.go` | Always sends `mcpServers: []` and never calls `OpenRequest.IssueMCP` (see [MCP acceptance criteria](testing.md#open-issues-and-acceptance-criteria)). ACP `initialize` advertises only `clientCapabilities.elicitation.form: {}` (no `url`), maps `elicitation/create` (`mode: "form"`, single/multi-select, text, boolean, optional/defaults) via `questionnaire.Form`, and returns typed `accept` / `decline` / `cancel`; URL mode, password fields, or complex nested schemas return `-32602`. |
+- **Pi** (`mcp.go`, `mcp.mjs`): `--extension` injects temporary `mogu.js` and `0600` `connection.json`. Filter tools such as `mcp__mogu__ask_question`. Skip if all disabled or `--no-mcp`. Hidden server `"mogu"` exposes granted tools only. No extra questionnaire approval.
+- **Native Codex** (`questions.go`, `dialogs.go`): Unless `request_user_input` is disabled, `thread/start` and `thread/resume` set `features.default_mode_request_user_input = true` in writer `config`. `item/tool/requestUserInput` accepts 1–16 questions, rejects `isSecret: true`, and returns `answers` by original ID.
+- **Codex MCP** (`mcp.go`, `mcp_approval.go`): `config.mcp_servers` injects `"mogu_<rand>"` (`tool_timeout_sec: 86400`). Match `mcpCall` by `_meta` fields `threadId`, `turn_id`, `callId` and full arguments. `mcpServer/elicitation/request` opens a one-time 5-minute confirmation (`CanApproveOnce: false`). Reply without `_meta` or lasting approval.
+- **Antigravity CLI** (`elicitation.go`): `mcpServers: []`, never call `OpenRequest.IssueMCP`. ACP `initialize` advertises only `clientCapabilities.elicitation.form: {}`. `elicitation/create` with `mode: "form"` supports single/multiple choices, text, booleans, optional fields, and defaults. Return typed `accept`, `decline`, or `cancel`. Reject `url`, passwords, and complex nesting with `-32602`.
 
 ### Plugins, tool views, and Worker
 
-Bounded evaluation stays in `mogud` (`internal/daemon/plugin/`, `internal/daemon/toolview/`) while TUI and Web remain purely declarative. For authoring and setup, see [Plugins](plugins.md#english), [Tool views](tool-views.md#english), and [Notifications](notifications.md#english).
-
-- **Sandboxed Lua host.** Plugins run in `mogud`'s Lua 5.1 (`gopher-lua`) sandbox with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation budget, and `0600` config/state files. Plugins emit semantic blocks (Inspector/command pages, summaries); clients own layout, focus, and keyboard navigation.
-- **Plugin replacement.** After `onLoad` the new VM is published and can queue jobs, but it processes them only after the previous VM for that plugin finishes `onUnload`. Other plugins run independently. Summary invalidations never block a VM; `Manager.Close` joins all VMs and outstanding callbacks.
-- **Compiled declarative tool views.** `internal/daemon/toolview` compiles declarations once during `onLoad` into static match/projection rules and evaluates both live turns and cold history purely in Go, never calling Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides built-in `@host` cards even if its condition misses), and clients always keep raw argument/output inspection.
-- **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, and usage projection.
+- `internal/daemon/plugin/` manages [Lua plugins](plugins.md#english) enabled explicitly in `mogud.json`. Lua 5.1 sandbox, 100ms per operation, `0600` config and state. New VMs can queue work after `onLoad` but consume only after the previous VM's `onUnload`. `Manager.Close` waits for VMs and callbacks.
+- [Tool views](tool-views.md#english) compile at `onLoad`. `internal/daemon/toolview/` projects in Go without Lua calls on history or render. Select providers before conditions. Keep raw input/output accessible. Native Codex collaboration uses `@host` [`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json); Pi Worker needs the [optional plugin](../examples/plugins/worker.lua).

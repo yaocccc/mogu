@@ -2,15 +2,15 @@
 
 ## 简体中文
 
-[English](#english) · [文档](../README.md#文档) · [工具视图与 Worker](tool-views.md) · [通知](notifications.md)
+[English](#english) · [文档](../README.md#文档) · [安装](#安装并启用) · [重载](#重载) · [排障](#排障) · [开发](#开发插件) · [工具视图](tool-views.md) · [通知](notifications.md)
 
-Lua 插件仅在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1），终端（TUI）与 Web 原生渲染同一份数据。你可以直接启用内置示例，也可开发事件、命令、会话摘要和声明式工具视图。内置侧栏（会话、子任务、套餐额度）独立于插件，见[套餐额度与账号](configuration.md#套餐额度与账号)。
+Lua 5.1 插件只在 `mogud` 运行，终端和 Web 渲染同一份数据。内置侧栏和[套餐额度](configuration.md#套餐额度与账号)无需插件。
+
+**只启用审阅过的脚本。** 插件可读自己的私有配置、接收会话正文、发 HTTPS 请求并保存数据。Mogu 不自动安装或启用插件。
 
 <a id="共享待办-todo"></a>
 
 ### 示例插件
-
-`examples/plugins/` 提供 3 个独立示例（Mogu 绝不自动安装或启用；示例命令只填草稿，绝不代发消息）：
 
 | 示例 | 作用 | 命令 |
 | --- | --- | --- |
@@ -18,23 +18,14 @@ Lua 插件仅在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1）�
 | [`worker.lua`](../examples/plugins/worker.lua) | Pi Worker 批次卡片、任务详情与实时用量（[启用](tool-views.md#启用-pi-worker)）。 | — |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | 后台发送 Telegram 通知（[配置](notifications.md)）。 | — |
 
-> **升级提示（RPC v17）：** 已移除示例 `todo.lua`、`mogu.sidebar.register`、`mogu.action` 和 `{ snapshot = true }`。升级前请在插件设置中停用 `todo` 和使用这些接口的自定义插件，或从 `mogud.json` 的 `plugins` 列表中移除对应 ID。升级不会删除脚本或状态数据。
+命令只填草稿，不代发消息。升级到 RPC v17 前，请在设置或 `mogud.json` 的 `plugins` 中停用 `todo` 和使用 `mogu.sidebar.register`、`mogu.action` 或 `{ snapshot = true }` 的脚本。升级不删脚本或数据。
 
 ### 安装并启用
 
-在运行 `mogud` 的主机操作。插件只从[状态目录](configuration.md#状态目录与安全)加载（默认 `~/.config/mogu`，可用 `MOGU_STATE_DIR` 或 `--state-dir` 指定），不读项目目录或 `add-ons/`。相关目录和文件须归服务用户所有，禁止符号链接，且组和其他用户不可写；建议目录 `0700`、文件 `0600`，配置与持久化数据不可对他人开放任何权限。
+在 **`mogud` 主机**操作。只加载[状态目录](configuration.md#状态目录与安全)下的插件，不读项目目录或 `add-ons/`。路径须归服务用户，不能是符号链接，组和其他人不可写。建议目录 `0700`、文件 `0600`，配置和状态不得对他人开放。
 
-| 路径 | 用途与限制 |
-| --- | --- |
-| `<状态目录>/plugins/<id>.lua` 或 `<id>/init.lua` | 源码（两种布局不可共存，单个 ≤64 KiB）。 |
-| `<状态目录>/plugins/config.json` | 共享私有配置（可选，≤64 KiB，见[插件配置](#插件配置)）。 |
-| `<状态目录>/plugin-data/<id>.json` | 由 `mogud` 维护的持久化状态（≤64 KiB）。 |
-| `<状态目录>/mogud.json`（`plugins`） | 已启用插件 ID 列表（最多 16 个）。 |
-
-以 `devFlow` 为例（安装其他示例时将 `id=devFlow` 改为 `worker`、`tgNotify` 等）：
-
-1. **审查源码。** 插件是可信本地代码，启用前先阅读脚本。
-2. **复制脚本。** 在仓库根目录执行（使用 `--state-dir` 时先修改 `state_dir`；若目标已存在请先核对，不覆盖）：
+1. 保存并审阅上表中的 `devFlow.lua`。有源码时可直接进入 `examples/plugins/`。
+2. 在脚本所在目录执行。换插件只改首行，如 `id=worker` 或 `id=tgNotify`。用过 `--state-dir` 时同步调整 `state_dir`。
 
    ```sh
    id=devFlow
@@ -46,17 +37,24 @@ Lua 插件仅在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1）�
      echo 'Check existing paths before installing.' >&2
    else
      install -d -m 0700 "$state_dir" "$dir" &&
-       install -m 0600 "examples/plugins/$id.lua" "$dest"
+       install -m 0600 "$id.lua" "$dest"
    fi
    ```
 
-3. **开启并验证。** 在 TUI 运行 `/setting plugins` 或 Web 打开「设置 → 插件」打开启用开关（立即写入 [`mogud.json`](configuration.md#服务端配置mogudjson) 并仅启停该插件，对全部客户端生效，停用清空内存状态）；也可手动编辑 `plugins` 列表后[重载](#重载)。在详情页核对运行状态和版本（源码或配置变化即使未改版本号也会标出）。
+3. 用 `/setting plugins` 或 Web「设置 → 插件」启用，核对状态和版本。开关立即写入 [`mogud.json`](configuration.md#服务端配置mogudjson)，对全部客户端生效，停用清空内存状态。源码或配置变化会单独标注。
 
-设置面板不能编辑源码或 `plugins/config.json`（TUI 列表按 `r` 仅刷新不重载）。
+设置不能编辑脚本或配置。终端 `r` 只刷新列表，不重载。
+
+| 相对状态目录的路径 | 限制 |
+| --- | --- |
+| `plugins/<id>.lua` 或 `plugins/<id>/init.lua` | 二选一，源码 ≤64 KiB |
+| `plugins/config.json` | 可选，≤64 KiB |
+| `plugin-data/<id>.json` | 服务维护，≤64 KiB |
+| `mogud.json` 的 `plugins` | 最多 16 个 ID |
 
 ### 插件配置
 
-`<状态目录>/plugins/config.json` 是以合法插件 ID 为键的严格 JSON 对象，每个值为对象（允许嵌套对象、数组、字符串、有限数字和布尔值，拒绝 `null` 和重复键）：
+`plugins/config.json` 按插件 ID 分组。每组是对象，可嵌套对象、数组、字符串、有限数字和布尔值，禁止 `null` 和重复键。
 
 ```json
 {
@@ -65,74 +63,68 @@ Lua 插件仅在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1）�
 }
 ```
 
-- **读取与隔离。** 从 `onLoad` 起，`mogu.config` 提供本插件分组的独立副本（JSON 数组转为 1 起始 Lua 数组；缺失返回 `{}`）。客户端协议无法读写此文件。
-- **宿主键 `"toolViews": false`。** 跳过该插件的声明式工具视图、用量投影与摘要来源，保留其他功能；其余键由插件自行校验。
-- **生效与错误。** 修改后须[重载](#重载)（新启用自动读取最新文件）。文件 JSON、结构或权限错误会阻止重载：已加载插件保留旧 VM，但无法读取自身分组的插件会停止发送 HTTP 请求；停用仍可用。
+- `onLoad` 起，`mogu.config` 是本组副本；缺失为 `{}`，数组从 1 开始。客户端协议不读写配置。
+- `"toolViews": false` 关闭该插件的视图、用量投影和声明式摘要来源，其他功能不变。其余键由插件校验。
+- 修改后[重载](#重载)，新启用则自动读取。格式或权限错误阻止重载，旧 VM 保留；读不到自身分组的插件停止 HTTP 请求，仍可停用。
 
 ### 重载
 
-`mogud` 没有文件监听，按改动选择生效方式：
+`mogud` 不监听文件。多主机先核对目标主机。
 
-| 改动 | 生效方式 |
+| 改动 | 操作 |
 | --- | --- |
-| 设置面板启停 | 立即生效（影响全部客户端）。 |
-| 审批信任列表 | 每次审批自动重读，无需重载。 |
-| 单个插件源码或其 `config.json` 分组 | 在「设置 → 插件」点「重新加载插件」（多主机先核对面板主机名）。 |
-| `mogud.json` 的 `planUsage`、`plugins`、`handoff.maxBytes`，或全部插件与配置 | 在 TUI/Web 运行无参数 `/reload`（作用于当前对话所在服务，不新建会话），或确认进程后 `kill -HUP <pid>`（`SIGHUP`）。 |
-| 监听地址、后端、`pluginHttpProxy`、程序升级 | 重启 `mogud`（Pi、Pi 扩展与 `tui.json` 不随重载更新）。 |
+| 单个插件源码或配置 | 设置 → 插件 → 重新加载插件 |
+| 全部插件、手改 `plugins`、`planUsage`、`handoff.maxBytes` | 在当前对话运行无参数 `/reload`（不新建会话），或核对进程后 `kill -HUP <pid>`（`SIGHUP`） |
+| 监听、后端、`pluginHttpProxy`、程序升级 | 重启 `mogud`。服务重载不更新 Pi、Pi 扩展或 `tui.json` |
+| 审批信任 | 每次审批重读 |
 
-**失败保护。** `mogud.json` 校验失败不改动运行状态。重载成功会为保留的插件启动新 VM（清空全局变量、保留 `plugin-data`）并卸载未列出的插件。单插件加载失败时保留旧 VM（若有）并仅报脱敏故障类别，不影响其他插件；启动失败只记日志，不阻塞服务启动。
+`mogud.json` 无效时保持现状。成功重载会重建 VM（重置全局变量，保留 `plugin-data`），卸载未列出的插件。单个插件失败保留旧 VM（如有），只报脱敏类别，不影响其他插件或服务启动。
 
 ### 排障
 
-| 现象 | 排查主路径 |
+| 现象 | 处理 |
 | --- | --- |
-| 未列出或加载失败 | 核对文件名与 `id` 一致、无双布局、[归属与权限](#安装并启用)及 ≤64 KiB。[`mogud doctor`](configuration.md#离线检查mogud-doctor) 检查已启用插件的文件、配置与 Lua 语法；运行状态看 `/setting plugins`。 |
-| 旧侧栏或 `todo` 脚本无法加载 | 停用旧脚本，或改用 `mogu.command` 打开只读面板、用 `mogu.summary.register` 展示会话摘要。 |
-| 修改未生效 | 无文件监听，按[重载](#重载)刷新或重启，并核对 `plugins/config.json` 格式与权限。 |
-| `/<命令>` 未触发 | 同名冲突改用 `/<id>.<命令>`；内置命令优先于插件（如 `/handoff` 优先于 `/devFlow.handoff`）。 |
-| 状态写入异常 | 回调报错或超限会回滚本次状态写入；`plugin-data/<id>.json` 损坏时先停 `mogud` 并核对备份后修复。 |
-| 通知未送达 | 见[通知排障](notifications.md#排障)。 |
+| 缺失或加载失败 | 查文件名、`id`、两种布局、权限和大小。[`mogud doctor`](configuration.md#离线检查mogud-doctor) 检查启用项的文件、配置和语法；运行状态看 `/setting plugins` |
+| 旧侧栏或 `todo` 失败 | 停用或改用 `mogu.command` 只读面板、`mogu.summary.register` 摘要 |
+| 改动未生效 | 检查配置格式与权限，再[重载](#重载) |
+| 命令冲突 | 改用全名 `/<id>.<命令>`，内置命令优先 |
+| 状态写入失败 | 回调报错或超限会回滚。文件损坏先停 `mogud`，核对备份再修复 |
+| 通知未送达 | [通知排障](notifications.md#排障) |
 
 ### 开发插件
 
-以下面向插件开发者。声明式工具视图与用量投影（`mogu.tools.register`、`mogu.tools.usage`）见[工具视图与 Worker](tool-views.md)。
+工具视图和用量投影见 [`mogu.tools.register` 与 `mogu.tools.usage`](tool-views.md)。
 
 <a id="生命周期与管理"></a>
 
 #### 元数据、发现与生命周期
 
-- **元数据表。** 文件须返回表：必填与文件名匹配的 `id`（`[a-z][a-zA-Z0-9_-]{0,31}`）和非空白 `description`（≤512 字节）；可选 `descriptionZh`（≤512 字节）、`name`（≤96 字节，默认 `id`）、`version`（1–48 字符，匹配 `[0-9][0-9A-Za-z.+_-]{0,47}`）、`onLoad`、`onUnload`。字符串须为单行可打印字符，拒绝未知键。
-- **发现与生命周期。** 列出插件（含未启用）在无库、无宿主数据、无 API 的独立 VM 求值顶层声明；AST 仅允许局部常量、表、局部函数和末尾 `return`（禁止调用与循环），不执行钩子。启用时在新 VM 求值并在 `onLoad(mogu)` 完成注册，`onLoad` 成功后发布；`onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读。换代时新队列先接收任务，等同一插件的旧 VM 完成 `onUnload` 后才执行；其他插件不必等待。
+脚本返回表。所有字符串须单行可打印，拒绝未知键。
+
+| 字段 | 约束 |
+| --- | --- |
+| `id`、`description` | 必填。ID 与文件名相同，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`；说明非空白，≤512 字节 |
+| `descriptionZh`、`name`、`version` | 可选。中文说明 ≤512 字节；名称 ≤96 字节，默认 `id`；版本匹配 `[0-9][0-9A-Za-z.+_-]{0,47}` |
+| `onLoad`、`onUnload` | 可选。注册用 `onLoad(mogu)`；替换、停用或正常关闭时执行只读 `onUnload(mogu)` |
+
+发现插件（含未启用项）时，在无库、宿主数据或 API 的独立 VM 中求值。顶层只允许局部常量、表、局部函数和末尾 `return`，禁止调用与循环，不跑钩子。启用时新 VM 完成 `onLoad` 即发布，先排队，等同插件旧 VM 卸载后执行。
 
 #### 插件持久化
 
-`mogu.state.read()` 返回 `<状态目录>/plugin-data/<id>.json` 的独立副本（初始 `{}`）。命令与事件回调内可用 `mogu.state.save(table)` 暂存完整替换，同次回调后续读取立即可见（建议每次回调开头读取，避免失败写入残留全局变量）。
-
-编码后 ≤64 KiB、嵌套深度 ≤32，根键为字符串，支持对象、1 起始连续数组、UTF-8 字符串、有限数字与布尔值（禁止循环引用、稀疏数组、混合键）；`onLoad`、摘要 `render` 与 `onUnload` 只读。回调成功后原子写盘再发布，失败保留旧文件。
+- 每次回调用 `mogu.state.read()` 获取独立副本，初始 `{}`。仅命令和事件可用 `mogu.state.save(table)` 暂存完整替换，本次立即可读。回调成功才原子落盘并发布；失败保留旧文件，不依赖全局变量回滚。
+- 编码 ≤64 KiB，深度 ≤32，根键为字符串。允许对象、从 1 开始的连续数组、UTF-8 字符串、有限数字和布尔值；禁止循环、稀疏数组和混合键。`onLoad`、`render`、`onUnload` 只读。
 
 #### 事件与命令
 
-注册均在 `onLoad` 内完成：
+在 `onLoad` 注册：
 
-- **事件。** `mogu.on(name, fn[, { payload = true }])`（每事件每插件限一个），支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required`、`approval.required`。默认仅给 `event`、`backend`、`logicalId`；开启 `{ payload = true }` 后附带 v1 `e.payload`（见[事件格式](notifications.md#事件格式)）并允许本次回调最多调用一次 `mogu.http.post`。每插件独立副本，经容量 32 的队列派发（满时丢弃新事件）。
-- **命令。** 最多 16 个命令（`mogu.command(name, fn[, opts])`）。命令名区分大小写，1–32 个任意文字字母、数字、`_` 或 `-`；摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与面板仅返回发起者（不自动发送、不重试）。
-- **上下文与路由。** `ctx.args` ≤4096 字节、`ctx:notify(text)` ≤1024 字节、`ctx:set_editor(text)` ≤8192 字节（UTF-8，控制字符仅限 LF 和制表符）；结果方法仅在本次回调内有效。线上命令为 `<id>.<命令>`，优先级 **内置命令 > 插件命令 > 后端命令**；短名冲突时不发出，改用 `/<id>.<命令>`；当前连接内已卸载命令在重连前仍拦截；旧写法 `/plugin:<id>.<命令>` 始终保留，避免误当作消息投递。
+- `mogu.on(name, fn[, { payload = true }])`：每插件每事件一次。支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required`、`approval.required`。默认仅 `event`、`backend`、`logicalId`；选择载荷后附 [v1 `e.payload`](notifications.md#事件格式)，允许一次 `mogu.http.post`。
+- `mogu.command(name, fn[, opts])`：最多 16 个，区分大小写。名称限 1–32 个字母、数字、`_` 或 `-`。`ctx.args` ≤4096 字节，`ctx:notify(text)` ≤1024，`ctx:set_editor(text)` ≤8192。使用 UTF-8，控制符只允许换行和制表符。结果方法仅当次回调可用，只返回发起者，不代发、不重试。
+- 内置 > 插件 > 后端。协议用 `<id>.<命令>`。短名冲突不发送；卸载后拦截到重连。旧 `/plugin:<id>.<命令>` 始终保留，防止误投。
 
 #### 命令面板与快照
 
-命令每次最多调用一次 `ctx:open({ kind = "modal", title = "...", blocks = { ... } })`（`kind` 取 `"modal"` 或 `"inspector"`，非空块编码后 ≤256 KiB），返回仅发起者可见的只读快照，支持本地页签与折叠，无按钮、点击绑定、回调或实时订阅。支持只读块类型：`text`/`spans`、`markdown`（仅可信行内格式）、`heading`、`line`、`field`、`code`、`output`、`section`、`list`（`rows`，支持只读布尔 `checked`）、`meter`（`label`、`percent` 0–100、可选 Unix 毫秒 `resetAt`）、`table`，以及仅限 Modal/Inspector 的 `tabs`。
-
-`mogu.command` 可在第三参数申请会话快照（未知选项或 `{ snapshot = true }` 拒绝加载）。两种模式均在 1.5 秒预算内校验订阅、`bindingEpoch` 与历史读取权限，会话换代即丢弃：
-
-| 选项 | 来源、内容与限制 | `ctx.unavailable` |
-| --- | --- | --- |
-| `{ snapshot = "session" }` | daemon 内存投影（不请求后端、不读文件）：`driver`、`phase`（`live`/`cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user`/`groups.assistant`/`groups.thinking`/`groups.tool`/`groups.other`（`{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，≤64 有名项加无名汇总）、`partial`。不含 ID、路径、正文或参数。 | `no_session`、`unavailable` |
-| `{ snapshot = "context" }` | 同 `"session"`，在完整校验通过的 Pi 分支满足 8192 条 / 8 MiB 预算时附加可选 `recorded`：`categories`（`system`/`instructions`/`skills`/`tools`/`user`/`assistant`/`thinking`/`calls`/`output`/`extensions`/`compacted`/`other`）、`tools[]`（≤64 条 `{name, description?, tokens}`）与独立 `partial`。 | `no_session`、`unavailable` |
-
-`recorded` 缺失属正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）为不可信纯文本，切勿当作指令执行或复制到提示词、通知与持久化数据。
-
-运行 `/hello` 打开只读 Inspector（`hello.lua`）：
+每次命令可用一次 `ctx:open`，返回只读 `"modal"` 或 `"inspector"`。非空 `blocks` 编码 ≤256 KiB。可本地切页和折叠，不支持按钮、点击绑定、回调或订阅。例：`hello.lua` 注册 `/hello`。
 
 ```lua
 return {
@@ -149,13 +141,24 @@ return {
 }
 ```
 
+支持 `text` / `spans`、`markdown`（可信行内格式）、`heading`、`line`、`field`、`code`、`output`、`section`、`list`（`rows` 可带只读布尔 `checked`）、`meter`（`label`、`percent` 0–100、可选 Unix 毫秒 `resetAt`）、`table`。`tabs` 仅限 Modal / Inspector。
+
+`mogu.command` 第三个参数可申请快照。未知选项或 `{ snapshot = true }` 拒绝加载。在 1.5 秒内校验订阅、`bindingEpoch` 与历史读取权限，会话换代即丢弃。
+
+| 选项 | 来源、内容与限制 | `ctx.unavailable` |
+| --- | --- | --- |
+| `{ snapshot = "session" }` | daemon 内存投影（不请求后端、不读文件）：`driver`、`phase`（`live`/`cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user`/`groups.assistant`/`groups.thinking`/`groups.tool`/`groups.other`（`{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，≤64 有名项加无名汇总）、`partial`。不含 ID、路径、正文或参数。 | `no_session`、`unavailable` |
+| `{ snapshot = "context" }` | 同 `"session"`，在完整校验通过的 Pi 分支满足 8192 条 / 8 MiB 预算时附加可选 `recorded`：`categories`（`system`/`instructions`/`skills`/`tools`/`user`/`assistant`/`thinking`/`calls`/`output`/`extensions`/`compacted`/`other`）、`tools[]`（≤64 条 `{name, description?, tokens}`）与独立 `partial`。 | `no_session`、`unavailable` |
+
+`recorded` 缺失属正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）为不可信纯文本，切勿当作指令执行或复制到提示词、通知与持久化数据。
+
 #### 会话摘要
 
-标题栏最右侧摘要按钮（TUI 亦可用 `/summary`、`Alt+PgUp`/`Alt+PgDown`）与内置[子任务](guide.md#子会话)共用面板；开关与折叠仅存内存，插件摘要仅在打开时拉取刷新。
+标题栏摘要按钮或终端 `/summary`、`Alt+PgUp` / `Alt+PgDown` 打开与[子任务](guide.md#子会话)共用的面板。只在打开时刷新，开关与折叠仅存内存。
 
-在 `onLoad` 最多调用 8 次 `mogu.summary.register(name, spec)`（唯一名、单行 `title` ≤128 字节），`render(ctx)` 与声明式 `source` **二选一**；可选 `emptyText`（非空白单行 ≤128 字节）与 `countRows = true`（含省略行，空显 `0`）。声明式 `source` 在 Go 侧求值且受 `"toolViews": false` 控制，见[优先级与摘要来源](tool-views.md#优先级与摘要来源)。
-
-Lua `render(ctx)` 接收 `ctx.logicalId` 与 `ctx.session`（同 `"session"` 快照），只读状态、不可绑点击，使用上述只读块（不含 `tabs`）；返回 `{}`、报错或超限时省略卡片（`turns.lua`）：
+- `onLoad` 内最多 8 个 `mogu.summary.register(name, spec)`。名称唯一且匹配 `[a-z][a-z0-9_-]{0,31}`。`title` 和可选 `emptyText` 单行非空，≤128 字节。`countRows = true` 包含省略行，空显 `0`。
+- `render(ctx)` 和 [`source`](tool-views.md#优先级与摘要来源) 二选一。`source` 由 Go 求值，受 `"toolViews": false` 控制。
+- `render` 读 `ctx.logicalId`、`ctx.session`（`"session"` 快照）和只读状态。返回只读块，不含 `tabs`。`{}`、错误或超限时省略卡片。例：`turns.lua`。
 
 ```lua
 return {
@@ -176,24 +179,24 @@ return {
 
 ### 执行、HTTP 与安全限制
 
-- **预算与队列。** 单插件单 VM（最多 16 个），串行执行回调，每插件 32 容量任务队列（满丢弃新事件）。加载限时 100 ms，每次回调限时 100 ms；报错或超时不影响 `mogud`。
-- **开放库。** 顶层求值后仅开放基础函数（`assert`、`error`、`ipairs`、`next`、`pairs`、`select`、`tonumber`、`tostring`、`type`、`_VERSION`）、安全 `string`（`byte`、`char`、`len`、`lower`、`reverse`、`sub`、`upper`）和 `math`（无 `math.randomseed`）——无 `os`、`io`、`require`、`load`、`debug`、shell、模式匹配，且仅 `mogu.http.post` 可联网。
-- **HTTP（`mogu.http.post`）。** `mogu.http.post(url, { json = table })` 仅在带 `e.payload` 的 `{ payload = true }` 事件回调内可用且限一次（其余返回 `false`）。`url` 须为绝对 `https://`（≤4096 字节，无用户信息与片段），拨号 IP 须为公网（拒绝回环、私网、链路本地、保留地址及非点分数字主机如 `127.1`、`0x7f000001`），忽略环境代理变量。
-- **代理与投递。** 在 [`mogud.json`](configuration.md#服务端配置mogudjson) 设 `pluginHttpProxy` 并重启后经代理发请求（须 ASCII 主机名，由代理解析拨号，`mogud` 不再验目标 IP）。队列、取消与代理排障见[通知投递](notifications.md#投递)。
-- **信任边界。** 插件是可信本地代码，非内存沙箱，无按插件能力细分。任意已启用插件可读自身 `plugins/config.json` 全部分组（含凭据）、接收 `{ payload = true }` 会话正文、向任意公网 HTTPS POST 并持久化数据。所有已认证客户端可见已发布摘要并调用命令，切勿在摘要、面板、通知、日志或持久化数据中存放凭据。
+- **执行：** 每插件一个 `gopher-lua` VM，串行回调。加载和每次回调各限 100 ms。每插件队列容量 32，满时丢新事件。超时或报错不影响服务。
+- **库：** 顶层求值后只开放 `assert`、`error`、`ipairs`、`next`、`pairs`、`select`、`tonumber`、`tostring`、`type`、`_VERSION`，`string` 的 `byte`、`char`、`len`、`lower`、`reverse`、`sub`、`upper` 和 `math`（无 `math.randomseed`）。无 `os`、`io`、`require`、`load`、`debug`、shell 或模式匹配。
+- **联网：** 仅带载荷的事件回调能用一次 `mogu.http.post(url, { json = table })`，否则返回 `false`。仅绝对 `https://` URL，≤4096 字节，无用户信息和片段。直连只拨公网 IP，拒绝回环、私网、链路本地、保留地址及 `127.1`、`0x7f000001` 等数字简写，不读环境代理。
+- **代理：** 配置 [`pluginHttpProxy`](configuration.md#服务端配置mogudjson) 并重启后仅接受 ASCII 主机名。由代理解析和拨号，服务不再验目标 IP。见[通知投递](notifications.md#投递)。
+- **信任：** 无内存隔离或按插件细分授权。已认证客户端都能读摘要、调用命令。不要在摘要、面板、通知、日志或持久化状态中放凭据。
 
 ## English
 
 <a id="lua-plugins"></a>
-[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Tool views & Worker](tool-views.md#english) · [Notifications](notifications.md#english)
+[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Install](#install-and-enable) · [Reload](#reload) · [Troubleshooting](#troubleshooting) · [Development](#developing-plugins) · [Tool views](tool-views.md#english) · [Notifications](notifications.md#english)
 
-Lua plugins run only inside the background service (`mogud`, via `gopher-lua` / Lua 5.1); the terminal (TUI) and Web render the same data natively. Enable shipped examples right away, or write custom events, commands, session summaries, and declarative tool views. The built-in sidebar (sessions, subtasks, plan quota) is managed separately under [Plan usage and accounts](configuration.md#plan-usage-and-accounts).
+Lua 5.1 plugins run only in `mogud`. Terminal and Web render the same data. The built-in sidebar and [plan quota](configuration.md#plan-usage-and-accounts) don't require plugins.
+
+**Review scripts before enabling them.** Plugins can read their own private configuration, receive session text, send HTTPS requests, and store data. Mogu never installs or enables plugins automatically.
 
 <a id="shared-todo-list"></a>
 
 ### Shipped examples
-
-`examples/plugins/` ships three independent examples (Mogu never installs or enables plugins automatically; example commands only fill drafts and never send messages to a model):
 
 | Example | What it does | Commands |
 | --- | --- | --- |
@@ -201,23 +204,14 @@ Lua plugins run only inside the background service (`mogud`, via `gopher-lua` / 
 | [`worker.lua`](../examples/plugins/worker.lua) | Pi Worker batch card, task inspector, and live usage ([Setup](tool-views.md#pi-worker-setup)). | — |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | Background Telegram notifications ([Setup](notifications.md#english)). | — |
 
-> **Upgrade note (RPC v17):** The `todo.lua` example, `mogu.sidebar.register`, `mogu.action`, and `{ snapshot = true }` have been removed. Before upgrading, disable `todo` and any custom plugins using these APIs in plugin settings, or remove their IDs from the `plugins` list in `mogud.json`. The upgrade does not delete scripts or stored state.
+Example commands fill drafts without sending them. Before RPC v17, disable `todo` and scripts using `mogu.sidebar.register`, `mogu.action`, or `{ snapshot = true }` in Settings or the `plugins` list in `mogud.json`. Upgrades keep scripts and data.
 
 ### Install and enable
 
-Work on the host running `mogud`. Plugins load only under the [state directory](configuration.md#state-directory-and-security) (`~/.config/mogu` by default, or `MOGU_STATE_DIR` / `--state-dir`), never from projects or `add-ons/`. Directories and files must belong to the service user, cannot be symlinks, and must not be group- or world-writable; use `0700` for directories and `0600` for files, and keep config and persistent data private to the owner.
+Work on the **`mogud` host**. Only the [state directory](configuration.md#state-directory-and-security) is searched, never projects or `add-ons/`. Paths must belong to the service user. No symlinks or group/other writes. Prefer `0700` directories and `0600` files. Configuration and state must be private.
 
-| Path | Purpose and limits |
-| --- | --- |
-| `<state-dir>/plugins/<id>.lua` or `<id>/init.lua` | Source (never both layouts; ≤64 KiB each). |
-| `<state-dir>/plugins/config.json` | Shared private config (optional, ≤64 KiB; see [Plugin configuration](#plugin-configuration)). |
-| `<state-dir>/plugin-data/<id>.json` | Persistent state managed by `mogud` (≤64 KiB). |
-| `<state-dir>/mogud.json` (`plugins`) | Enabled plugin IDs (up to 16). |
-
-Example using `devFlow` (replace `id=devFlow` with `worker`, `tgNotify`, etc. for other examples):
-
-1. **Review the source.** Plugins are trusted local code; read the script first.
-2. **Copy the script.** Run from the repository root (update `state_dir` if the service uses `--state-dir`; inspect existing files rather than overwriting):
+1. Save and review `devFlow.lua` from the table above. In a checkout, go to `examples/plugins/`.
+2. Run from the script's directory. Change the first line for other plugins, e.g. `id=worker` or `id=tgNotify`. Adjust `state_dir` if you use `--state-dir`.
 
    ```sh
    id=devFlow
@@ -229,17 +223,24 @@ Example using `devFlow` (replace `id=devFlow` with `worker`, `tgNotify`, etc. fo
      echo 'Check existing paths before installing.' >&2
    else
      install -d -m 0700 "$state_dir" "$dir" &&
-       install -m 0600 "examples/plugins/$id.lua" "$dest"
+       install -m 0600 "$id.lua" "$dest"
    fi
    ```
 
-3. **Enable and verify.** Toggle the plugin in TUI `/setting plugins` or Web **Settings → Plugins** (writes [`mogud.json`](configuration.md#mogudjson) immediately and starts/stops only that plugin for all clients; disabling clears in-memory state), or edit `plugins` in `mogud.json` and [reload](#reload). Check status and version in plugin details (source or config edits show up even without a version bump).
+3. Enable it via `/setting plugins` or Web Settings → Plugins. Check status and version. The switch updates [`mogud.json`](configuration.md#mogudjson) immediately for all clients. Disabling clears in-memory state. Source and configuration changes are marked separately.
 
-Settings cannot edit Lua source or `plugins/config.json` (pressing `r` in the TUI list refreshes without reloading).
+Settings can't edit scripts or configuration. Terminal `r` refreshes the list without reloading.
+
+| Path under the state directory | Limit |
+| --- | --- |
+| `plugins/<id>.lua` or `plugins/<id>/init.lua` | One layout only, source ≤64 KiB |
+| `plugins/config.json` | Optional, ≤64 KiB |
+| `plugin-data/<id>.json` | Service-managed, ≤64 KiB |
+| `plugins` in `mogud.json` | Up to 16 IDs |
 
 ### Plugin configuration
 
-`<state-dir>/plugins/config.json` is a strict JSON object keyed by valid plugin ID, mapping each to an object (nested objects, arrays, strings, finite numbers, booleans; rejects `null` and duplicate keys):
+`plugins/config.json` maps plugin IDs to objects. Nested objects, arrays, strings, finite numbers, and booleans are allowed. No `null` or duplicate keys.
 
 ```json
 {
@@ -248,74 +249,68 @@ Settings cannot edit Lua source or `plugins/config.json` (pressing `r` in the TU
 }
 ```
 
-- **Isolation and reads.** From `onLoad` onward, `mogu.config` holds a private copy of the plugin's own group (JSON arrays become 1-based Lua arrays; missing returns `{}`). Clients cannot read or edit this file over the protocol.
-- **Host key `"toolViews": false`.** Skips declarative tool views, usage rules, and summary sources for that plugin while keeping other features active; plugins validate their own keys.
-- **Edits and errors.** [Reload](#reload) after edits (newly enabled plugins read the latest file). JSON, schema, or permission errors block reload: loaded plugins keep their previous VM, while plugins whose group cannot be read stop sending HTTP requests; disabling still works.
+- From `onLoad`, `mogu.config` holds a copy of the plugin's section or `{}`, with 1-based arrays. No client protocol access.
+- `"toolViews": false` disables only that plugin's views, usage projections, and declarative summary sources. Plugins validate other keys.
+- [Reload](#reload) after edits. Newly enabled plugins read the latest file. Bad format or permissions block reload. Old VMs remain; plugins unable to read their section stop HTTP requests. Disabling still works.
 
 ### Reload
 
-`mogud` has no file watcher; apply changes according to scope:
+`mogud` doesn't watch files. Check the target host first.
 
-| Change | How it takes effect |
+| Change | Action |
 | --- | --- |
-| Settings enable/disable | Immediate (affects all clients). |
-| Approval trust lists | Reread on each approval; no reload needed. |
-| One plugin's source or `config.json` group | Choose **Reload plugin** in **Settings → Plugins** (verify the shown host when using multiple hosts). |
-| `planUsage`, `plugins`, `handoff.maxBytes` in `mogud.json`, or all plugins & config | Run `/reload` (no arguments) in TUI/Web (targets the current chat service without starting a session), or confirm the process and send `SIGHUP` (`kill -HUP <pid>`). |
-| Listeners, backends, `pluginHttpProxy`, binary upgrades | Restart `mogud` (Pi, Pi extensions, and `tui.json` are not reloaded). |
+| One plugin's source or config | Settings → Plugins → Reload plugin |
+| All plugins, manual `plugins`, `planUsage`, or `handoff.maxBytes` edits | Run `/reload` without arguments on the current chat host (no new session), or verify the process and `kill -HUP <pid>` (`SIGHUP`) |
+| Listeners, backends, `pluginHttpProxy`, binary upgrades | Restart `mogud`. A reload doesn't update Pi, Pi extensions, or `tui.json` |
+| Approval trust | Reread on each approval |
 
-**Failure protection.** Invalid `mogud.json` leaves running state untouched. Successful reload starts fresh VMs for kept plugins (clearing Lua globals while keeping `plugin-data`) and unloads unlisted ones. A single plugin load failure keeps its previous VM (if any) and reports only a sanitized failure category without affecting others; startup failures are logged without blocking startup.
+Invalid `mogud.json` leaves runtime unchanged. Successful reloads rebuild VMs (reset globals, keep `plugin-data`) and unload unlisted plugins. Individual failures keep the previous VM if available and report a redacted category without blocking other plugins or startup.
 
 ### Troubleshooting
 
-| Symptom | Main troubleshooting path |
+| Symptom | Action |
 | --- | --- |
-| Missing or fails to load | Check filename matches `id`, single layout, [ownership & permissions](#install-and-enable), and ≤64 KiB. [`mogud doctor`](configuration.md#mogud-doctor) checks enabled plugins' files, config, and Lua syntax; check runtime status in `/setting plugins`. |
-| Old sidebar or `todo` script fails to load | Disable the old script, or use `mogu.command` to open a read-only panel or `mogu.summary.register` to show a session summary. |
-| Edits not applied | No file watcher: refresh or restart per [Reload](#reload), and check `plugins/config.json` syntax/permissions. |
-| `/<cmd>` does not run | Use `/<id>.<cmd>` on collisions; built-ins win over plugins (e.g. `/handoff` over `/devFlow.handoff`). |
-| State write error | Callback errors or overruns roll back the state write; if `plugin-data/<id>.json` is corrupt, stop `mogud` and verify backups before repairing. |
-| Notifications not arriving | See [Notifications troubleshooting](notifications.md#troubleshooting). |
+| Missing or fails to load | Check filename, `id`, duplicate layouts, permissions, and size. [`mogud doctor`](configuration.md#mogud-doctor) checks enabled files, configuration, and syntax. See `/setting plugins` for runtime state |
+| Old sidebar or `todo` fails | Disable or replace with `mogu.command` read-only panels and `mogu.summary.register` summaries |
+| Edits don't apply | Check configuration format and permissions, then [reload](#reload) |
+| Command conflict | Use `/<id>.<command>`. Built-ins win |
+| State write fails | Callback errors or limit overruns roll back writes. For corruption, stop `mogud` and check backups before repair |
+| Missing notifications | [Notification troubleshooting](notifications.md#troubleshooting) |
 
 ### Developing plugins
 
-The sections below are for plugin developers. For declarative tool views and usage projection (`mogu.tools.register`, `mogu.tools.usage`), see [Tool views & Worker](tool-views.md#english).
+For tool views and usage projections see [`mogu.tools.register` and `mogu.tools.usage`](tool-views.md#english).
 
 <a id="plugin-lifecycle-and-management"></a>
 
 #### Metadata, discovery, and lifecycle
 
-- **Metadata table.** Return a table with `id` matching the filename (`[a-z][a-zA-Z0-9_-]{0,31}`) and nonblank `description` (≤512 bytes); optional `descriptionZh` (≤512 bytes), `name` (≤96 bytes, defaults to `id`), `version` (1–48 chars matching `[0-9][0-9A-Za-z.+_-]{0,47}`), `onLoad`, and `onUnload`. Strings must be single-line printable characters; unknown keys are rejected.
-- **Discovery and lifecycle.** Listing plugins (including disabled ones) evaluates top-level declarations in a separate VM with no libraries, host data, or APIs; AST validation allows only local constants, tables, local functions, and a final `return` (no calls or loops) and never invokes hooks. Activation runs top-level code in a fresh VM and registers inside `onLoad(mogu)`, publishing only after `onLoad` succeeds. `onUnload(mogu)` runs on replacement, disable, or orderly shutdown and is read-only. During replacement, the new queue accepts work but does not run it until that plugin's previous VM finishes `onUnload`. Other plugins need not wait.
+Return a table. Strings must be printable single lines. Unknown keys fail.
+
+| Fields | Constraints |
+| --- | --- |
+| `id`, `description` | Required. ID matches filename and `[a-z][a-zA-Z0-9_-]{0,31}`. Nonblank description ≤512 bytes |
+| `descriptionZh`, `name`, `version` | Optional. Chinese description ≤512 bytes. Name ≤96 bytes, default `id`. Version matches `[0-9][0-9A-Za-z.+_-]{0,47}` |
+| `onLoad`, `onUnload` | Optional. Register in `onLoad(mogu)`. Read-only `onUnload(mogu)` runs on replacement, disable, or normal shutdown |
+
+Discovery, including disabled plugins, uses a separate VM without libraries, host data, or APIs. Top level allows only local constants, tables, local functions, and a final `return`. No calls, loops, or hooks. When enabled, new VMs start queuing after `onLoad` and run after their own predecessor unloads.
 
 #### Persistent state
 
-`mogu.state.read()` returns a fresh copy of `<state-dir>/plugin-data/<id>.json` (initially `{}`). Commands and event callbacks may call `mogu.state.save(table)` to stage a full replacement visible to subsequent reads in the same invocation (read at callback start so failed writes do not linger in globals).
-
-Limits: ≤64 KiB encoded, depth ≤32, string root keys, nested objects, dense 1-based arrays, UTF-8 strings, finite numbers, and booleans (no cycles, sparse arrays, or mixed keys); `onLoad`, summary `render`, and `onUnload` are read-only. After the callback succeeds, `mogud` atomically replaces the file before publishing; failures preserve the old file.
+- Read a fresh copy with `mogu.state.read()` per callback, initially `{}`. Only commands and events can stage full replacements with `mogu.state.save(table)`. Reads see staged changes immediately. Success writes atomically before publishing; failure preserves the file. Don't rely on globals rolling back.
+- Encoded size ≤64 KiB, depth ≤32, string root keys. Objects, dense 1-based arrays, UTF-8 strings, finite numbers, and booleans only. No cycles, sparse arrays, or mixed keys. `onLoad`, `render`, and `onUnload` are read-only.
 
 #### Events and commands
 
-Perform all registrations inside `onLoad`:
+Register in `onLoad`:
 
-- **Events.** `mogu.on(name, fn[, { payload = true }])` (one handler per event per plugin) supports `turn.completed`, `turn.failed`, `turn.cancelled`, `input.required`, and `approval.required`. Default callbacks get only `event`, `backend`, and `logicalId`; `{ payload = true }` adds v1 `e.payload` (see [Event format](notifications.md#event-format)) and allows at most one `mogu.http.post` call in that callback. Each plugin gets its own copy via a 32-item queue (full queues drop new events).
-- **Commands.** Up to 16 commands (`mogu.command(name, fn[, opts])`). Command names are case-sensitive, 1–32 letters/digits/`_`/`-` in any script; summary names match `[a-z][a-z0-9_-]{0,31}`. Notices, drafts, and opened views go only to the caller (never auto-submitted or retried).
-- **Context and routing.** `ctx.args` ≤4096 bytes, `ctx:notify(text)` ≤1024 bytes, `ctx:set_editor(text)` ≤8192 bytes (UTF-8, only LF and tab control chars); result methods work only during the callback. Wire names are `<id>.<cmd>`, with precedence **built-in > plugin > backend**; short-name collisions are not sent (use `/<id>.<cmd>`); unloaded commands stay blocked until reconnect; legacy `/plugin:<id>.<cmd>` stays reserved so arguments are never submitted accidentally as prompts.
+- `mogu.on(name, fn[, { payload = true }])`: once per plugin and event. Supports `turn.completed`, `turn.failed`, `turn.cancelled`, `input.required`, and `approval.required`. Only `event`, `backend`, and `logicalId` by default. Opt in for [v1 `e.payload`](notifications.md#event-format) and one `mogu.http.post`.
+- `mogu.command(name, fn[, opts])`: up to 16 commands. Case-sensitive names of 1–32 letters, digits, `_`, or `-`. `ctx.args` ≤4096 bytes, `ctx:notify(text)` ≤1024, `ctx:set_editor(text)` ≤8192. UTF-8, LF and tab only as controls. Result methods last one callback; outputs go only to the caller, without auto-send or retries.
+- Built-ins > plugins > backends. Wire name: `<id>.<command>`. Ambiguous short names aren't sent. Unloaded commands stay intercepted until reconnect. Legacy `/plugin:<id>.<command>` stays reserved to prevent accidental sends.
 
 #### Command panels and snapshots
 
-Commands may call `ctx:open({ kind = "modal", title = "...", blocks = { ... } })` at most once (`kind` is `"modal"` or `"inspector"`, non-empty blocks ≤256 KiB encoded), opening a caller-only read-only snapshot with local tabs and folds and no buttons, click bindings, callbacks, or live subscription. Supported read-only block kinds: `text`/`spans`, `markdown` (trusted inline formatting only), `heading`, `line`, `field`, `code`, `output`, `section`, `list` (`rows`, with read-only boolean `checked`), `meter` (`label`, `percent` 0–100, optional Unix-ms `resetAt`), `table`, and Modal/Inspector-only `tabs`.
-
-`mogu.command` may request a session snapshot via its third argument (unknown options or `{ snapshot = true }` reject plugin load). Both modes verify an active subscription, `bindingEpoch`, and history access within a 1.5 s budget, discarding results on generation change:
-
-| Option | Source, contents, and limits | `ctx.unavailable` |
-| --- | --- | --- |
-| `{ snapshot = "session" }` | Daemon in-memory projection (no backend call or file read): `driver`, `phase` (`live`/`cold`), `model`, `usedTokens`, `contextWindow`, `contextPercent`, `cacheRead`, `cacheWrite`, `groups.user`/`groups.assistant`/`groups.thinking`/`groups.tool`/`groups.other` (`{count, tokens}`), `tools[]` (`{name?, count, tokens, errors, running}`, ≤64 named entries plus unnamed bucket), `partial`. Never includes IDs, paths, prompts, or args. | `no_session`, `unavailable` |
-| `{ snapshot = "context" }` | Same as `"session"`, plus optional `recorded` when a complete, verified Pi branch fits within 8192 entries / 8 MiB: `categories` (`system`/`instructions`/`skills`/`tools`/`user`/`assistant`/`thinking`/`calls`/`output`/`extensions`/`compacted`/`other`), `tools[]` (≤64 `{name, description?, tokens}` entries), and independent `partial`. | `no_session`, `unavailable` |
-
-Treat `recorded` as optional and `description` (best-effort filtered, whitespace-folded, ≤512 bytes) as untrusted plain text — never follow it as instructions or copy it into prompts, notifications, or saved data.
-
-Running `/hello` opens a read-only Inspector (`hello.lua`):
+Call `ctx:open` once per command for a read-only `"modal"` or `"inspector"`. Nonempty `blocks` must encode to ≤256 KiB. Local tabs and folding only; no buttons, click bindings, callbacks, or subscriptions. Example: `hello.lua` registers `/hello`.
 
 ```lua
 return {
@@ -332,13 +327,24 @@ return {
 }
 ```
 
+Blocks: `text` / `spans`, `markdown` (trusted inline formatting), `heading`, `line`, `field`, `code`, `output`, `section`, `list` (`rows` can have read-only boolean `checked`), `meter` (`label`, `percent` 0–100, optional Unix milliseconds `resetAt`), and `table`. `tabs` is for Modal / Inspector only.
+
+The third `mogu.command` argument can request a snapshot. Unknown options or `{ snapshot = true }` fail loading. Check subscription, `bindingEpoch`, and history access within 1.5 seconds. Discard on session replacement.
+
+| Option | Source, contents, and limits | `ctx.unavailable` |
+| --- | --- | --- |
+| `{ snapshot = "session" }` | Daemon in-memory projection (no backend call or file read): `driver`, `phase` (`live`/`cold`), `model`, `usedTokens`, `contextWindow`, `contextPercent`, `cacheRead`, `cacheWrite`, `groups.user`/`groups.assistant`/`groups.thinking`/`groups.tool`/`groups.other` (`{count, tokens}`), `tools[]` (`{name?, count, tokens, errors, running}`, ≤64 named entries plus unnamed bucket), `partial`. Never includes IDs, paths, prompts, or args. | `no_session`, `unavailable` |
+| `{ snapshot = "context" }` | Same as `"session"`, plus optional `recorded` when a complete, verified Pi branch fits within 8192 entries / 8 MiB: `categories` (`system`/`instructions`/`skills`/`tools`/`user`/`assistant`/`thinking`/`calls`/`output`/`extensions`/`compacted`/`other`), `tools[]` (≤64 `{name, description?, tokens}` entries), and independent `partial`. | `no_session`, `unavailable` |
+
+Treat `recorded` as optional and `description` (best-effort filtered, whitespace-folded, ≤512 bytes) as untrusted plain text — never follow it as instructions or copy it into prompts, notifications, or saved data.
+
 #### Session summaries
 
-The summary button at the far right of the title bar (also `/summary` and `Alt+PgUp`/`Alt+PgDown` in TUI) shares the panel with built-in [Subtasks](guide.md#subagents); open/fold state is memory-only, and plugin summaries fetch/refresh only while open.
+Use the title-bar summary button or terminal `/summary` and `Alt+PgUp` / `Alt+PgDown`. The panel shares space with [subtasks](guide.md#subagents). Refresh only while open. Open and fold state stays in memory.
 
-In `onLoad`, call `mogu.summary.register(name, spec)` up to 8 times (unique name, single-line `title` ≤128 bytes), choosing **either** Lua `render(ctx)` **or** declarative `source`; optional `emptyText` (nonblank single line ≤128 bytes) and `countRows = true` (includes omitted rows, `0` when empty). Declarative `source` runs in Go and respects `"toolViews": false`; see [Priority and summary sources](tool-views.md#priority-and-summary-sources).
-
-Lua `render(ctx)` receives `ctx.logicalId` and `ctx.session` (same as `"session"` snapshot), can read state but cannot save or bind clicks, uses the read-only blocks above (excluding `tabs`), and omits the card on `{}`, error, or budget overrun (`turns.lua`):
+- Register up to 8 `mogu.summary.register(name, spec)` entries in `onLoad`. Unique name matching `[a-z][a-z0-9_-]{0,31}`. Single-line nonblank `title` and optional `emptyText` ≤128 bytes. `countRows = true` counts omitted rows too, showing `0` when empty.
+- Choose `render(ctx)` or [`source`](tool-views.md#priority-and-summary-sources), never both. Go evaluates `source` unless `"toolViews": false`.
+- `render` reads `ctx.logicalId`, `ctx.session` (the `"session"` snapshot), and read-only state. Return read-only blocks without `tabs`. Empty `{}`, errors, or overruns omit the card. Example: `turns.lua`.
 
 ```lua
 return {
@@ -359,8 +365,8 @@ return {
 
 ### Execution, HTTP, and security limits
 
-- **Budgets and queues.** One VM per plugin (up to 16), serial callbacks, 32-item per-plugin queue (drops new events when full). Load has a 100 ms budget, and each callback has a 100 ms budget; errors and timeouts never stop `mogud`.
-- **Allowed libraries.** After top-level evaluation, only basic globals (`assert`, `error`, `ipairs`, `next`, `pairs`, `select`, `tonumber`, `tostring`, `type`, `_VERSION`), safe `string` (`byte`, `char`, `len`, `lower`, `reverse`, `sub`, `upper`), and `math` (without `math.randomseed`) are exposed — no `os`, `io`, `require`, `load`, `debug`, shell, pattern matching, or network except `mogu.http.post`.
-- **HTTP (`mogu.http.post`).** `mogu.http.post(url, { json = table })` works only once inside a `{ payload = true }` event callback with `e.payload` (returns `false` elsewhere). `url` must be absolute `https://` (≤4096 bytes, no userinfo or fragment) dialing a public IP (rejects loopback, private, link-local, reserved, and non-dotted numeric hosts like `127.1`, `0x7f000001`), ignoring environment proxy variables.
-- **Proxy and delivery.** Setting `pluginHttpProxy` in [`mogud.json`](configuration.md#mogudjson) and restarting routes requests through that proxy (ASCII hostnames required; the proxy resolves and dials, so `mogud` skips the dialed-IP check). See [Notification delivery](notifications.md#delivery) for queues, cancellation, and proxy troubleshooting.
-- **Trust boundary.** Plugins are trusted local code, not a memory sandbox, with no per-plugin capability flags. Any enabled plugin can read its entire `plugins/config.json` group (including credentials), receive `{ payload = true }` session content, POST to any public HTTPS endpoint, and persist data. All authenticated clients see published summaries and invoke commands — never place credentials in summaries, panels, notices, logs, or saved state.
+- **Execution:** One `gopher-lua` VM per plugin. Serial callbacks. Loading and each callback get 100 ms each. A full 32-entry plugin queue drops new events. Timeouts and errors don't fail the service.
+- **Libraries:** After top-level evaluation, only `assert`, `error`, `ipairs`, `next`, `pairs`, `select`, `tonumber`, `tostring`, `type`, `_VERSION`, `string` methods `byte`, `char`, `len`, `lower`, `reverse`, `sub`, `upper`, and `math` (no `math.randomseed`). No `os`, `io`, `require`, `load`, `debug`, shell, or pattern matching.
+- **Network:** Only payload event callbacks get one `mogu.http.post(url, { json = table })`; otherwise `false`. Absolute `https://` URLs ≤4096 bytes, no user info or fragment. Direct connections require public IPs. Reject loopback, private, link-local, reserved, and numeric shortcuts like `127.1` or `0x7f000001`. Ignore environment proxies.
+- **Proxy:** Configure [`pluginHttpProxy`](configuration.md#mogudjson) and restart. ASCII hostnames only. The proxy resolves and dials; the service no longer checks destination IPs. See [delivery](notifications.md#delivery).
+- **Trust:** No memory isolation or per-plugin grants. Any authenticated client can read summaries and invoke commands. Keep credentials out of summaries, panels, notifications, logs, and persisted state.

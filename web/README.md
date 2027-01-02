@@ -2,188 +2,230 @@
 
 ## 简体中文
 
-[English](#english) · [文档](../README.md#文档) · [会话与交互](#会话与交互) · [Android](#构建-android-apk) · [开发与验证](#开发与验证)
+[English](#english) · [文档](../README.md#文档) · [Android](#android-版) · [会话](#会话与交互) · [开发](#开发与验证)
 
 ### 启动与配对
 
-用浏览器或手机连接电脑上运行的后台服务（`mogud`），无需另装后端（[演示](../README.md#demo)）。
+- **同一台电脑：** [启动 `mogud`](../README.md#安装与运行)，打开它打印的 Web 地址。[演示](../README.md#demo)
+- **手机或其他电脑：** 在主机配置[可达地址或 SSH 隧道](../docs/configuration.md#配对与远程访问)，再[配对](#配对浏览器)。手机的 `127.0.0.1` 不是电脑。
+- **独立网页：** [开发服务或自托管 `dist/`](#开发与验证) 在本机也要配对。
 
-- **同机浏览器：** 按[快速开始](../README.md#构建与运行)启动 `mogud` 并打开打印的 Web 地址。
-- **手机或其他电脑：** 先在主机配置[可达监听地址](../docs/configuration.md#配对与远程访问)，再[配对浏览器](#配对浏览器)（手机的 `127.0.0.1` 不是电脑）。
-- **独立网页：** [启动开发服务或托管 `dist/`](#开发与验证)，本机也须配对。
-
-**免配对范围：** 内嵌 Web 默认对回环免配对，同机其他用户或端口转发者也可操作；共享机器请设 `"localWebAutoConnect": false` 并重启。私网 `trust@` 同样授予所有可达者服务账号权限（[私网直连](../docs/configuration.md#私网直连)）。
+> 内嵌 Web 默认对回环免配对，其他本机用户和端口转发者也能以服务账号操作。共享机器请设 `"localWebAutoConnect": false` 并重启。[私网 `trust@`](../docs/configuration.md#私网直连) 同样授权所有可达者。
 
 #### 配对浏览器
 
-在主机运行 `bin/mogud --pair`（监听、隧道与撤销见[配对与远程访问](../docs/configuration.md#配对与远程访问)）。内嵌 Web 用手机相机扫二维码即可打开；独立网页或手动添加时点「添加 daemon」，扫码、粘贴链接或填地址、43 位 PIN 与设备名，**核对目标地址**后再在主机按 `y` 确认 6 位校验码。网页内「移除」只忘本机记录，丢失设备须在主机执行 `mogud pair revoke ID`。
+1. 主机运行 `bin/mogud --pair`。内嵌 Web 可用手机相机扫码打开。
+2. 手动配对或独立网页：点「添加 daemon」，扫码、粘贴链接或填地址、43 位 PIN 和设备名。
+3. **核对目标地址及两端的 6 位校验码**，一致才在主机按 `y`。网页「移除」只忘记本机记录。丢失设备请在主机运行 `bin/mogud pair revoke ID`。
 
-- **页内扫码：** 需 HTTPS 或回环、相机权限及 `BarcodeDetector`（本机解码，读码或关闭即停）；不可用时用系统相机或粘贴链接。
-- **来源与传输：** [Noise 加密](../docs/protocol.md#传输加密)不保护 HTTP 网页；跨不可信网络须用 HTTPS 配 `wss://`，HTTPS 仅对回环允许 `ws://`（如 [SSH 隧道](../docs/configuration.md#ssh-隧道)），HTTP 仅限可信局域网或本机隧道。
-- **凭据与安全：** 连接前剥离配对参数与片段，绝不接收主 token。凭据按地址存 `localStorage`（受阻时警告并退回当前标签页 `sessionStorage`），改地址须重配。连接失败不删凭据（`4401` 仅提示被拒，`/healthz` 只查可达性）；CSP 禁内联脚本、远程图片与字体。
+| 问题 | 处理 |
+| --- | --- |
+| 不能扫码 | 页内扫码需 HTTPS 或回环、相机权限和 `BarcodeDetector`。本机解码，读码或关闭即停。也可用系统相机或粘贴链接 |
+| 选择协议 | [Noise](../docs/protocol.md#传输加密) 不保护 HTTP 页面。不可信网络用 HTTPS + `wss://`。HTTPS 仅允许回环走 `ws://`；HTTP 仅限可信局域网或[本机隧道](../docs/configuration.md#ssh-隧道) |
+| 换地址或连接失败 | 凭据按地址存 `localStorage`，受阻时警告并退至本标签 `sessionStorage`。换地址重配；连接失败不删凭据。`4401` 只提示被拒，`/healthz` 只查可达性 |
 
-#### 构建 Android APK
+连接前清除配对参数与片段，不发送主 token。CSP 禁内联脚本、远程图片和字体。
 
-试验性 Android 应用只打包 Web 客户端（不含 `mogud`），需 Android 8+ 与更新版 Android System WebView。
+<a id="构建-android-apk"></a>
 
-- **连接与行为：** 按上方[配对](#配对浏览器)，在 App 内选「扫码配对」（离线解码，需相机权限）、粘贴链接或填地址与 PIN；凭据按服务存本机。仅回环或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）可用 `ws://`（仍经 Noise 加密）。返回键先关浮层或抽屉再最小化，不中止任务；支持全面屏与键盘避让，切回前台查连接，无后台保活或推送。
-- **手动更新：** 在「设置 → 连接」点「检查 Web 更新」，核对当前配对的 `mogud` 地址与 Web 版本。**新代码能访问本机保存的所有配对**，只信任自己控制的主机。点「下载并重载」后才通过现有加密连接下载并在本机运行。不自动检查，旧版或不含 Web 的服务不可用。
-- **离线与恢复：** 启动不依赖联网。更新首次启动失败会回到内置版；也可在「连接」设置或未连接页面点「恢复内置 Web」，保留配对。首次启用此功能或变更原生能力仍需更新 APK。
-- **构建与安全：** 准备 [Web 工具链](../docs/testing.md#web-测试与-e2e)、JDK 21（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`，Platform 35 与 Build Tools 35.0.0），在仓库根目录执行：
+#### Android 版
+
+从 [Releases](https://github.com/yaocccc/mogu/releases/latest) 单独下载 APK。试验版只含 Web 客户端，需 Android 8+ 和新版 Android System WebView。附件名为 `mogu-android.apk` 时可直接下载：
+
+```sh
+curl -fLO https://github.com/yaocccc/mogu/releases/latest/download/mogu-android.apk
+```
+
+- **连接：** 按[配对步骤](#配对浏览器)离线扫码（需相机权限）、粘贴链接或输入地址与 PIN。凭据按服务留在本机。`ws://` 只支持回环和私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），仍经 Noise 加密。
+- **使用：** 可离线启动，适配全面屏和软键盘。返回键先关浮层和抽屉，再最小化，不中止任务。回前台检查连接，无后台保活或推送。
+- **更新：**「设置 → 连接 → 检查 Web 更新」，核对已配对的主机和版本，再点「下载并重载」。**新代码可访问所有已存配对，只从自己控制的主机下载。** 通过已有加密连接手动更新；旧版或无 Web 的服务不支持。
+- **恢复：** 首次启动失败会回到内置版。连接设置或断线页也可「恢复内置 Web」，保留配对。首次启用更新功能或变更原生能力需换 APK。
+
+### 会话与交互
+
+手机左右滑动开合侧栏，轻触顶栏标题开菜单，长按列表项看操作。桌面用右键或 `Shift+F10`。宽屏拖分隔线或聚焦后按 `←`/`→` 调宽，双击或 `Enter` 重置。
+
+| 任务 | Web 入口 |
+| --- | --- |
+| 切主机 | 左上角、顶栏「切换服务…」或 `/daemon [name]`。刷新重连上次有效服务。[启动时关注](../docs/configuration.md#启动时关注)默认关，需持久配对，与终端独立 |
+| 发图 | 粘贴、拖放或附加 PNG/JPEG/GIF/WebP，合计 ≤ 8 MiB，仅存内存 |
+| 读历史 | 上翻或点「加载更早的消息」，「最新」回底部，失败点「重新同步」。截断内容和 [Worker](../docs/tool-views.md#worker-与内置模板) 卡片点开看详情，`Esc` 或返回退出 |
+| 交接、子任务 | 顶栏菜单「交接到其他后端…」；父会话「摘要 → 子任务」按首次派发排序 |
+| 恢复归档 | `/resume` →「已归档」点击恢复并打开，**⋯** 仅恢复 |
+| 设置 | `/setting` 的「外观」只改本浏览器，「连接」显示工作区。[共享设置](../docs/configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机** |
+
+**「清空」会永久删除所有项目符合条件的归档项，包括筛选之外的会话。** 删父会话也删直属子会话和列出的独占工作树。父工作树默认保留；被删工作树的未提交改动和未跟踪文件会丢失。[核对范围](../docs/guide.md#归档和删除)
+
+- **后台任务：** 自动订阅最多 8 个，其余点开前只显示摘要。空闲 5 分钟或名额紧张时释放订阅，不停任务。冷读不启动写者，重启按 `logicalId` 退避重连。
+- **Git 行数：** 合计已暂存和未暂存的文本差异。在线且页面可见时，运行中或有改动每 5 秒刷新。任务结束立即刷新，2 秒缓存过期后再查；切回或聚焦也刷新。
+
+#### 预览助手回复中的文件
+
+当前会话已订阅、就绪且非只读时，助手回复的 Markdown 链接、图片、行内代码和简单路径旁有预览按钮。用户消息、思考、工具输出、代码块和外链除外。
+
+点击才调用 `fs.preview`。已认证订阅者可读**任意目录**中服务账号可读的文件，支持绝对路径、相对工作目录路径、`../` 和隐藏目录；不支持符号链接或多硬链接。[预览限制](../docs/protocol.md#助手回复中的文件预览)：
+
+- PNG/JPEG/GIF/WebP ≤ 8 MiB。
+- SVG 和 HTML（`.htm`/`.html`）≤ 1 MiB。SVG 仅作图片。HTML 净化后在静态沙箱显示，无脚本、网络或相邻文件访问，样式与图片须内联。
+
+#### 与终端客户端的差异
+
+- **命令：** 见[使用指南](../docs/guide.md#斜杠命令)。Web 另有 `/daemon [name]`、`/setting delegates`，无 `/worktree`、`/summary`、`/quit`。浏览器占用的 `Ctrl` 快捷键改用按钮或 `/help` 查命令。
+- **输入：** `Enter` 默认电脑发送、触屏手机（含横屏）换行。「设置 → 外观 → 回车行为」可改，不影响发送按钮。`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。空框 `↑`/`↓` 回看已发消息。
+- **中止：** `Esc` 优先关浮层、补全、抽屉或详情，再在输入框中中止。送达不明先[查回执和历史](../docs/configuration.md#故障恢复)，[恢复草稿](../docs/guide.md#发送消息)会覆盖原标签新输入。
+- **设置：** 点分组或 `Tab` / `Shift+Tab` 切组，`Enter` 进入面板，`Tab` 切字段。子会话名称中 `Enter` 转到描述，描述中换行。「保存」才写入。点当前组、返回或 `Esc` 回列表，丢弃修改前会确认。
+- **复制与跳转：** 浏览器原生选区、剪贴板和滚动条；外链开新标签，文件[页内预览](#预览助手回复中的文件)。无 OSC 52 或 `$EDITOR`。
+
+### 开发与验证
+
+Vue 3 + Tailwind CSS v4 + TypeScript + Vite。仅经[公开协议](../docs/protocol.md)连接，不直接读主机文件或启动后端。准备 [Node.js 和 npm](../docs/testing.md#web-测试与-e2e)，在 `web/` 运行：
+
+```sh
+npm ci
+npm run dev                  # 127.0.0.1:5174，需配对
+npm run build                # 类型检查与构建；npm run preview 预览
+npm test                     # Vitest；npm run typecheck 只查类型
+MOGU_E2E_SHOTS=0 npm run e2e # 可加 -- e2e/smoke.spec.mjs
+bash scripts/e2e.sh --routes # 双后端路由；MOGU_E2E_JOBS=1 串行
+```
+
+- 静态部署只托管 `dist/`，可与服务分机或分端口，升级同步重建。`go install`（含 `@main`）用已提交的 `web/prebuilt/`，`make mogud` 嵌入本地 `dist/`。根目录用 `make web && go test -tags web ./web` 验证。
+- 内嵌哈希 JS/CSS 只存 `.gz`，支持 gzip 时直发，否则首次按需解压复用。哈希资源 `immutable` 一年，首页 `no-cache`，设 `X-Frame-Options: DENY` 和 `X-Content-Type-Options: nosniff`。独立版保留原文件。
+- 根目录 `make test` 或用隔离假后端跑 [E2E](scripts/e2e.sh) 和[分片](scripts/e2e-schedule.sh)。功能目录独立，输出先净化。协议改动按[贡献指南](../CONTRIBUTING.md#架构与边界)生成类型并更新[映射](src/protocol/types.ts)。
+
+#### 构建 APK
+
+另需 JDK 21（`JAVA_HOME`）、Android SDK（`ANDROID_HOME`，Platform 35、Build Tools 35.0.0）。在仓库根目录：
 
 ```sh
 make apk
 adb install -r bin/mogu-android.apk
 ```
 
-Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`），Gradle 直接打包 Capacitor（无需 `cap sync`）。应用关闭备份（`allowBackup="false"`）与 WebView 调试；非调试 APK 用本机调试密钥签名，仅用于个人侧载，保留密钥可覆盖升级。
-
-### 会话与交互
-
-**手机左右滑动开合侧栏，轻触顶栏标题开菜单。** 长按列表项（桌面右键或 `Shift+F10`）开操作菜单；宽屏拖面板边缘或聚焦分隔线按 `←`/`→` 调宽（双击/`Enter` 重置）。通用会话、工作树与问卷见[使用指南](../docs/guide.md)。
-
-| Web 特有入口 | 位置与行为 |
-| --- | --- |
-| 主机与关注 | 侧栏左上角、顶栏「切换服务…」或 `/daemon [name]`，刷新重连上次有效服务；编辑服务可开[启动时关注](../docs/configuration.md#启动时关注)（默认关，需持久配对，与终端独立） |
-| 图片与阅读 | 粘贴/拖放/附加 PNG、JPEG、GIF、WebP，合计上限 8 MiB（仅存内存）；上翻自动补载，也可点「加载更早的消息」；点「最新」回到底部，失败点「重新同步」，截断工具点详情 |
-| 归档与面板 | `/resume` →「已归档」点击恢复并打开，**⋯** 仅恢复；顶栏菜单含「交接到其他后端…」；点 [Worker](../docs/tool-views.md#worker-与内置模板) 卡片看详情（`Esc`/「返回」退出） |
-| 子任务 | 在父会话顶栏打开「摘要」→「子任务」。列表按首次派发时间从早到晚排列，状态变化和后续消息不会改变顺序 |
-| 设置与命令 | `/setting` 中「外观」仅限本浏览器，「连接」显示工作区信息，[共享设置](../docs/configuration.md#改哪里何时生效)和 `/reload` 操作**当前对话主机**。斜杠命令同[使用指南](../docs/guide.md#斜杠命令)，另增 `/daemon [name]`、`/setting delegates`（无 `/worktree`、`/summary`、`/quit`） |
-
-**清空与删除风险：** 「清空」会永久删除**所有项目**中支持批量删除的归档会话（含筛选外条目）。删父会话会一并删直属子会话与确认框列出的独占工作树，父会话「删除工作树」默认不勾选；被删工作树中的未提交修改和未跟踪文件无法恢复（[删除规则](../docs/guide.md#归档和删除)）。
-
-**后台订阅：** 最多自动订阅 8 个后台任务，其余先显摘要、选中时订阅；空闲订阅 5 分钟后或名额紧张时释放，不停止任务，冷读不启写者，重启后按 `logicalId` 退避重连。
-
-#### 预览助手回复中的文件
-
-已订阅、就绪且非只读会话的助手回复中，Markdown 链接、图片引用、行内代码与简单纯文本路径会自动带预览按钮（用户消息、思考、工具输出与代码块除外；外链不变）。
-
-点击时才经 `fs.preview` 向 `mogud` 请求，支持绝对路径或相对工作目录路径（含 `../` 和隐藏目录）。已认证订阅者可预览**任意目录**中 `mogud` 运行用户可读的文件，不支持符号链接或多硬链接。上限：PNG/JPEG/GIF/WebP **8 MiB**；SVG（仅按图片解码）与 HTML（`.htm`/`.html`，净化后在无脚本、无联网、无邻近文件的沙箱中静态预览，须内联样式与图片）**1 MiB**（[协议限制](../docs/protocol.md#助手回复中的文件预览)）。
-
-#### 与终端客户端的差异
-
-| 操作 | Web 行为 |
-| --- | --- |
-| 发送与换行 | 「设置 → 外观 → 回车行为」设定 `Enter`（默认电脑发送、触屏手机含横屏换行，不影响「发送」按钮）；`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。送达不明先[核对回执与历史](../docs/configuration.md#故障恢复)（[草稿恢复](../docs/guide.md#发送消息)会覆盖原标签新输入） |
-| 设置导航 | 点击分组，或在分组栏按 `Tab` / `Shift+Tab` 切换、`Enter` 进入面板。表单中 `Tab` 移到下一项。编辑子会话配置时，在名称中按 `Enter` 进入描述，在描述中按 `Enter` 换行；点「保存」才写入。点当前分组、返回按钮或按 `Esc` 回到列表，放弃修改前会先询问 |
-| 停止与按键 | `Esc` 先关浮层、补全、抽屉或详情面板，在输入框无浮层时中止运行；空输入框 `↑`/`↓` 回溯已发消息。浏览器保留部分 `Ctrl` 快捷键，对应操作用界面按钮或斜杠命令（`/help`） |
-| 复制与链接 | 浏览器原生选区、剪贴板与滚动条；外链新标签打开，受支持文件[页内预览](#预览助手回复中的文件)，无 OSC 52 或 `$EDITOR` |
-
-### 开发与验证
-
-Vue 3 + Tailwind CSS v4 + TypeScript + Vite，仅经[公开协议](../docs/protocol.md)连 `mogud`，不读主机文件、不启后端。安装 [Node.js 与 npm](../docs/testing.md#web-测试与-e2e) 后，在 `web/` 运行：
-
-```sh
-npm ci
-npm run dev                  # 独立开发（默认 127.0.0.1:5174，需配对）
-npm run build                # 类型检查并构建 dist/（npm run preview 预览）
-npm test                     # Vitest 单测（npm run typecheck 仅类型检查）
-MOGU_E2E_SHOTS=0 npm run e2e # 全套 E2E（指定用例加 -- e2e/smoke.spec.mjs）
-bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
-```
-
-静态部署只托管 `dist/`，构建期不绑定服务地址，可与 `mogud` 分端口或分机运行；升级服务时同步重建。
-
-- **内嵌资源：** `go install` 使用最近一次随源码提交的 `web/prebuilt/` 快照，即使指定 `@main` 也不重新构建网页。开发时用 `make mogud` 嵌入本地 `dist/`，在根目录运行 `make web && go test -tags web ./web` 验证。`mogud` 只内嵌哈希 JS/CSS 的 `.gz`（支持 gzip 直发，其余按需首次解压复用）；哈希资源 `immutable` 缓存一年，首页 `no-cache`，设 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。独立 `dist/` 保留原文件。
-- **E2E 与边界：** 日常用根目录 `make test` 或定向用例，[e2e.sh](scripts/e2e.sh) 与 [e2e-schedule.sh](scripts/e2e-schedule.sh) 在隔离沙箱中仅用假后端（[Web 测试与 E2E](../docs/testing.md#web-测试与-e2e)）。功能目录独立、渲染前净化输出；协议变更按[架构与边界](../CONTRIBUTING.md#架构与边界)运行 `go generate ./internal/proto` 并更新 [RPC 与事件映射](src/protocol/types.ts)。
+Vite 写入 `web/android/app/src/main/assets/public/`，不改 `web/dist/`。Gradle 直接打包 Capacitor，无需 `cap sync`。禁用备份（`allowBackup="false"`）、应用和 WebView 调试。本机调试密钥签名，仅限个人侧载，升级保留密钥。
 
 #### 设计令牌
 
-使用 [`src/styles/theme.css`](src/styles/theme.css) 的语义类而非硬编码颜色：`bg-bg`（页底）、`bg-panel`/`bg-surface`/`bg-elevated`（层级）、`border-line`/`text-fg`/`text-muted`（边线与文字）、`text-accent`/`bg-accent` + `text-on-accent`（链接与主按钮）、`bg-user`（用户消息）、`bg-selected` + `text-selected-fg`（选中行）、`text-danger`/`text-warning`/`text-success`（状态）、`text-task-check`（待办绿勾）、`bg-code` + `font-mono`（代码）。[`src/styles/palettes.ts`](src/styles/palettes.ts) 提供各主题色值：`data-theme` 存偏好，`data-palette` 选生效色板（含预览）。
+用 [`theme.css`](src/styles/theme.css) 的语义类，不硬编码颜色或按主题 ID 分支。[`palettes.ts`](src/styles/palettes.ts) 定义色板；`data-theme` 存偏好，`data-palette` 决定实际配色与控件样式（含跟随系统和预览）。
 
-`theme.css` 按 `data-palette` 为主题分配控件风格，跟随系统时也随实际色板切换。组件用 `rounded-button`、`rounded-control`、`rounded-card`、`border-frame` 和 `bg-tile` 等语义类，不按主题 ID 分支。
+| 用途 | 示例 |
+| --- | --- |
+| 背景与文字 | `bg-bg`、`bg-panel`、`bg-surface`、`bg-elevated`、`border-line`、`text-fg`、`text-muted` |
+| 链接、主按钮、选中行 | `text-accent`、`bg-accent` + `text-on-accent`、`bg-selected` + `text-selected-fg` |
+| 消息、代码、状态 | `bg-user`、`bg-code` + `font-mono`、`text-danger`、`text-warning`、`text-success`、`text-task-check` |
+| 控件 | `rounded-button`、`rounded-control`、`rounded-card`、`border-frame`、`bg-tile` |
 
 ---
 
 ## English
 
-[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Sessions](#sessions-and-controls) · [Android](#android-apk) · [Develop](#develop)
+[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Android](#android-apk) · [Sessions](#sessions-and-controls) · [Develop](#develop)
 
 ### Use
 
-Connect a browser or phone to a running `mogud` on your computer without installing another backend ([demo](../README.en.md#demo)).
+- **Same computer:** [Start `mogud`](../README.en.md#install-and-run) and open the Web URL it prints. [Demo](../README.en.md#demo)
+- **Phone or another computer:** Set up a [listener or SSH tunnel](../docs/configuration.md#pairing-and-remote-access), then [pair](#pair-a-browser). Your phone's `127.0.0.1` isn't your computer.
+- **Standalone Web:** [Dev servers and self-hosted `dist/`](#develop) require pairing even locally.
 
-- **Same computer:** [Build and start `mogud`](../README.en.md#build-and-run), then open the printed Web URL.
-- **Phone or another computer:** [Configure a reachable listener](../docs/configuration.md#pairing-and-remote-access) on the host, then [pair the browser](#pair-a-browser) (your phone's `127.0.0.1` is not your computer).
-- **Standalone page:** [Run dev or host `dist/`](#develop); pairing is required even locally.
-
-**Pairing-free scope:** Embedded Web skips pairing on loopback by default, allowing other local users and port forwards; on shared machines, set `"localWebAutoConnect": false` and restart. Private `trust@` listeners likewise grant service-user tool access to anyone who can reach them ([Private network](../docs/configuration.md#private-network)).
+> Embedded Web skips pairing on loopback by default. Other local users and port forwards can act as the service account. On shared hosts, set `"localWebAutoConnect": false` and restart. [Private `trust@` listeners](../docs/configuration.md#private-network) likewise trust anyone who can connect.
 
 #### Pair a browser
 
-Run `bin/mogud --pair` on the host (see [Pairing and remote access](../docs/configuration.md#pairing-and-remote-access) for listeners, tunnels, and revocation). With embedded Web, scan the QR code with your phone camera; for standalone Web or manual setup, choose **Add daemon**, scan or paste the link, or enter the address, 43-character PIN, and device name—**verify the target address**, then press `y` on the host only if both 6-digit codes match. Local **Remove** forgets only this browser; revoke lost devices on the host with `mogud pair revoke ID`.
+1. Run `bin/mogud --pair` on the host. For embedded Web, scan the QR code with your phone camera.
+2. For manual or standalone pairing, choose **Add daemon**. Scan, paste the link, or enter the address, 43-character PIN, and device name.
+3. **Check the address and compare both 6-digit codes** before pressing `y` on the host. **Remove** forgets only this browser. For lost devices, run `bin/mogud pair revoke ID` on the host.
 
-- **In-page QR:** Needs HTTPS or loopback, camera permission, and `BarcodeDetector` (on-device decoding, stops on scan or close); otherwise use the system camera or paste a link.
-- **Origin & transport:** [Noise encryption](../docs/protocol.md#transport-encryption) does not protect HTTP pages; use HTTPS + `wss://` across untrusted networks. HTTPS allows `ws://` only for loopback (e.g. an [SSH tunnel](../docs/configuration.md#ssh-tunnel)); HTTP belongs only on trusted LANs or local tunnels.
-- **Credentials & security:** Pairing params and fragments are stripped before connecting, and the master token is never sent. Credentials bind per address in `localStorage` (warning + tab-only `sessionStorage` fallback); changing addresses requires re-pairing. Failed connections never delete credentials (`4401` only hints rejection; `/healthz` only checks reachability). CSP blocks inline scripts, remote images, and remote fonts.
+| Issue | What to check |
+| --- | --- |
+| Can't scan | In-page scanning needs HTTPS or loopback, camera access, and `BarcodeDetector`. Decoding is local and stops on scan or close. Try the system camera or paste a link |
+| Transport | [Noise](../docs/protocol.md#transport-encryption) doesn't protect HTTP pages. Use HTTPS + `wss://` on untrusted networks. HTTPS allows `ws://` only on loopback. Reserve HTTP for trusted LANs or [local tunnels](../docs/configuration.md#ssh-tunnel) |
+| Address change or failure | Credentials bind to addresses in `localStorage`, falling back to tab-only `sessionStorage` with a warning. Re-pair at new addresses. Failures never delete credentials. `4401` only suggests rejection; `/healthz` only checks reachability |
+
+The client strips pairing parameters and fragments before connecting and never sends the master token. CSP blocks inline scripts, remote images, and remote fonts.
 
 #### Android APK
 
-The experimental Android app bundles only the Web client (not `mogud`) and requires Android 8+ with a current Android System WebView.
+Download the experimental APK separately from [Releases](https://github.com/yaocccc/mogu/releases/latest). It includes only the Web client and requires Android 8+ with a recent Android System WebView. For releases with an asset named `mogu-android.apk`:
 
-- **Connect & behavior:** Follow [Pair a browser](#pair-a-browser), then tap **Scan QR code** (offline decoding, camera permission), paste a link, or enter address and PIN; credentials stay on-device per service. `ws://` works only on loopback or literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`), still Noise-encrypted. Back dismisses overlays/drawer before minimizing without interrupting runs; handles edge-to-edge and keyboard insets, checks connectivity on return, and has no background service or push.
-- **Manual updates:** In **Settings → Connection**, tap **Check for Web updates** and verify the paired `mogud` address and Web build. **The new code can access all saved pairings on this device.** Only trust hosts you control. Tap **Download and reload** to download over the existing encrypted connection and run locally. There are no automatic checks. Older daemons and builds without Web cannot supply updates.
-- **Offline and recovery:** Startup works offline. A failed first launch falls back to the built-in version. You can also select **Restore built-in Web** in Connection settings or on the disconnected screen without losing pairings. Enabling this feature for the first time or changing native capabilities still requires an APK update.
-- **Build & security:** Install the [Web toolchain](../docs/testing.md#web-tests-and-e2e), JDK 21 (`JAVA_HOME`), and Android SDK (`ANDROID_HOME`, Platform 35 and Build Tools 35.0.0), then run from the repo root:
+```sh
+curl -fLO https://github.com/yaocccc/mogu/releases/latest/download/mogu-android.apk
+```
+
+- **Connect:** [Pair](#pair-a-browser) by offline QR scan (camera permission), link, or address and PIN. Credentials stay on-device per service. `ws://` requires loopback or literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`) and still uses Noise.
+- **Use:** Supports offline startup, edge-to-edge display, and keyboard insets. Back dismisses overlays and drawers before minimizing without stopping work. The app checks connectivity on return. No background service or push.
+- **Update:** Choose **Settings → Connection → Check for Web updates**. Verify the paired host and build before **Download and reload**. **New code can read all saved pairings. Only trust hosts you control.** Updates are manual over the existing encrypted connection. Older services or builds without Web can't supply them.
+- **Recover:** A failed first launch restores the built-in version. **Restore built-in Web** in Connection settings or on the disconnected screen keeps pairings. First enabling updates or changing native features requires a new APK.
+
+### Sessions and controls
+
+Swipe to toggle the sidebar, tap the header title for its menu, or long-press a row for actions (desktop: right-click or `Shift+F10`). On wide screens drag a divider or focus it and press `←`/`→`. Double-click or press `Enter` to reset.
+
+| Task | Web controls |
+| --- | --- |
+| Switch hosts | Top left, **Switch daemon…**, or `/daemon [name]`. Reload resumes the last valid service. [Follow on startup](../docs/configuration.md#follow-on-startup) is off by default, requires persistent pairing, and is separate from the terminal |
+| Send images | Paste, drop, or attach PNG/JPEG/GIF/WebP up to 8 MiB total, held in memory |
+| Read history | Scroll up or **Load earlier messages**. **Latest** jumps down; **Retry sync** recovers failed sync. Open truncated calls or [Worker](../docs/tool-views.md#worker-and-built-in-templates) cards for details, then `Esc` or Back |
+| Handoff and subtasks | Header → **Handoff to backend…**. Parent → **Summary → Subtasks** in first-dispatch order |
+| Restore | `/resume` → **Archived**. Click to restore and open, **⋯** to restore only |
+| Settings | `/setting` → **Appearance** is local. **Connection** shows the workspace. [Shared settings](../docs/configuration.md#where-and-when-settings-apply) and `/reload` affect the **current chat host** |
+
+**Clear permanently deletes eligible archives across all projects, including filtered-out sessions.** Deleting a parent also removes direct children and listed exclusive worktrees. The parent's worktree stays by default. Removed worktrees lose uncommitted changes and untracked files. [Check scope](../docs/guide.md#archiving-and-deletion)
+
+- **Background:** Up to 8 tasks auto-subscribe; others show summaries until opened. Subscriptions release after 5 idle minutes or under pressure without stopping tasks. Cold reads don't start writers. Restarts reconnect by `logicalId` with backoff.
+- **Git counts:** Staged and unstaged text changes combined. While visible and online, refresh every 5 seconds during runs or with changes, on completion and again after the 2-second cache expires, and on return or focus.
+
+#### Preview files in assistant replies
+
+An active, subscribed, ready, writable session shows preview buttons for Markdown links, images, inline code, and bare paths in assistant replies. Excludes user messages, thinking, tool output, code blocks, and external links.
+
+Only a click calls `fs.preview`. Authenticated subscribers can read files accessible to the service account **in any directory**. Paths may be absolute or relative to the session, including `../` and hidden directories. No symlinks or files with multiple hard links. [Limits](../docs/protocol.md#assistant-file-previews):
+
+- PNG/JPEG/GIF/WebP: 8 MiB.
+- SVG and HTML (`.htm`/`.html`): 1 MiB. SVG is image-only. Sanitized HTML runs in a static sandbox without scripts, networking, or sibling files. Inline styles and images.
+
+#### Differences from the terminal client
+
+- **Commands:** See the [user guide](../docs/guide.md#slash-commands). Web adds `/daemon [name]` and `/setting delegates` but omits `/worktree`, `/summary`, and `/quit`. Use buttons or `/help` for browser-reserved `Ctrl` shortcuts.
+- **Input:** `Enter` sends on desktop and adds a line on touch phones, even in landscape. Change **Settings → Appearance → Enter key** without affecting Send. `Shift+Enter`/`Ctrl+J` adds a line; IME composition doesn't submit. Empty `↑`/`↓` recalls sent messages.
+- **Stop:** `Esc` closes overlays, completion, drawers, or details first, then stops the run from the editor. For uncertain delivery [check receipts and history](../docs/configuration.md#recovery). [Draft recovery](../docs/guide.md#sending-messages) overwrites new input in the original tab.
+- **Settings:** Click or use `Tab` / `Shift+Tab` on the group bar, `Enter` to open, `Tab` between fields. For subagents, `Enter` moves from Name to Description or adds a line. Only Save writes. Click the current group, Back, or `Esc` to return. Discarding changes requires confirmation.
+- **Copy and links:** Native selection, clipboard, and scrolling. External links open in new tabs, files [in-page](#preview-files-in-assistant-replies). No OSC 52 or `$EDITOR`.
+
+### Develop
+
+Vue 3 + Tailwind CSS v4 + TypeScript + Vite. Use only the [public protocol](../docs/protocol.md#english); never read host files directly or start backends. Install [Node.js and npm](../docs/testing.md#web-tests-and-e2e), then run in `web/`:
+
+```sh
+npm ci
+npm run dev                  # 127.0.0.1:5174, pairing required
+npm run build                # Check types and build; npm run preview to preview
+npm test                     # Vitest; npm run typecheck for types only
+MOGU_E2E_SHOTS=0 npm run e2e # Optionally add -- e2e/smoke.spec.mjs
+bash scripts/e2e.sh --routes # Multi-backend routing; MOGU_E2E_JOBS=1 for serial
+```
+
+- Serve only `dist/`, optionally on a separate host or port. Rebuild on upgrades. `go install` (even `@main`) uses committed `web/prebuilt/`; `make mogud` embeds local `dist/`. Verify from the root with `make web && go test -tags web ./web`.
+- Embedded hashed JS/CSS ship only as `.gz`, served directly or inflated once on demand. Hashed assets are `immutable` for a year; the index uses `no-cache`. Headers include `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. Standalone builds keep originals.
+- Run `make test` at the root or isolated [E2E](scripts/e2e.sh) and [shards](scripts/e2e-schedule.sh) with fake backends. Keep features independent and sanitize output. Follow [contributing](../CONTRIBUTING.md#architecture-and-boundaries) for type generation and [protocol maps](src/protocol/types.ts).
+
+#### Build the APK
+
+Also install JDK 21 (`JAVA_HOME`) and the Android SDK (`ANDROID_HOME`, Platform 35, Build Tools 35.0.0). From the repo root:
 
 ```sh
 make apk
 adb install -r bin/mogu-android.apk
 ```
 
-Vite writes to `web/android/app/src/main/assets/public/` (leaving `web/dist/` untouched), and Gradle bundles Capacitor directly (no `cap sync`). System backup (`allowBackup="false"`) and WebView debugging are disabled; the non-debuggable APK uses your local debug key for personal sideloading only (keep the key for upgrades).
-
-### Sessions and controls
-
-**On phones, swipe sideways to toggle the sidebar and tap the header title for its menu.** Long-press list items (right-click or `Shift+F10` on desktop) for actions; on wide screens, drag pane edges or focus the separator with `←`/`→` (double-click or `Enter` resets). Shared sessions, worktrees, and questionnaires live in the [User Guide](../docs/guide.md#english).
-
-| Web entry point | Where and how it works |
-| --- | --- |
-| Hosts & follow | Top-left switcher, header **Switch daemon…**, or `/daemon [name]`; reload reconnects to the last valid service. Edit a service to enable [Follow on startup](../docs/configuration.md#follow-on-startup) (off by default, needs persistent pairing, separate from TUI) |
-| Images & reading | Paste, drop, or attach PNG/JPEG/GIF/WebP up to 8 MiB total (memory only); scroll up to load history automatically or tap **Load earlier messages**. **Latest** jumps to the bottom, **Retry sync** retries failed sync. Open details for truncated tool previews |
-| Archive & views | `/resume` → **Archived** clicks to restore & open (**⋯** restores only); header menu has **Handoff to backend…**; select a [Worker](../docs/tool-views.md#worker-and-built-in-templates) card for details (`Esc` / **Back** exits) |
-| Subtasks | Open **Summary** → **Subtasks** in the parent session’s header. Tasks appear in order of first delegation, earliest first. Status changes and follow-up messages don’t reorder them |
-| Settings & commands | In `/setting`, **Appearance** stays local. **Connection** shows the workspace. [Shared settings](../docs/configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Slash commands match the [User Guide](../docs/guide.md#slash-commands), adding `/daemon [name]` and `/setting delegates` (no `/worktree`, `/summary`, `/quit`) |
-
-**Clear and deletion risks:** **Clear** permanently deletes eligible archived sessions across **all projects** (even outside your filter). Deleting a parent also removes direct children and exclusive worktrees listed in the confirmation, while the parent's **Delete worktree** checkbox defaults to off; uncommitted changes and untracked files in removed worktrees are lost ([deletion rules](../docs/guide.md#archiving-and-deletion)).
-
-**Background subscriptions:** Up to 8 background tasks auto-subscribe (others show summaries until selected); idle subscriptions release after 5 minutes or under pressure without stopping tasks, cold reads never start a writer, and restarts reconnect with backoff by `logicalId`.
-
-#### Preview files in assistant replies
-
-Assistant replies in active, subscribed, ready, non-read-only sessions add preview buttons to Markdown links, image references, inline code, and simple bare paths (user messages, thinking, tool output, and code blocks do not; external links behave normally).
-
-Web calls `fs.preview` only on click, supporting absolute paths and paths relative to the session working directory (including `../` and hidden directories). Authenticated subscribers can preview files readable by the `mogud` user in **any directory**, excluding symlinks and multi-hard-link files. Limits: **8 MiB** for PNG/JPEG/GIF/WebP; **1 MiB** for SVG (decoded only as an image) and HTML (`.htm`/`.html`, sanitized static sandboxed preview with no scripts, network, or sibling files—inline styles and images) ([protocol limits](../docs/protocol.md#assistant-file-previews)).
-
-#### Differences from the terminal client
-
-| Task | Web behavior |
-| --- | --- |
-| Send & new line | **Settings → Appearance → Enter key** sets `Enter` (defaults: Send on desktop, New line on touch phones including landscape; **Send** unaffected); `Shift+Enter`/`Ctrl+J` adds a line, IME never submits. If delivery is uncertain, [check receipts and history](../docs/configuration.md#recovery) ([draft restoration](../docs/guide.md#sending-messages) overwrites new input in the original tab) |
-| Settings navigation | Click a group or use `Tab` / `Shift+Tab` on the group bar. Press `Enter` to enter the panel, where `Tab` moves between controls. In a subagent profile, `Enter` moves from **Name** to **Description** or starts a new line in the description. Only **Save** writes changes. Click the active group or back button, or press `Esc`, to return to the list. You’ll be asked before discarding changes. |
-| Stop & keys | `Esc` closes overlays, completions, the drawer, or the details pane first, or stops a run in the composer; empty-composer `↑`/`↓` recalls sent messages. Browsers reserve some `Ctrl` shortcuts, so UI buttons or slash commands replace them (`/help`) |
-| Copy & links | Native browser selection, clipboard, and scrollbars; external links open in a new tab, supported files [preview in-page](#preview-files-in-assistant-replies); no OSC 52 or `$EDITOR` |
-
-### Develop
-
-Vue 3 + Tailwind CSS v4 + TypeScript + Vite; talks to `mogud` only over the [public protocol](../docs/protocol.md#english) and never reads host files or starts backends. With [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run in `web/`:
-
-```sh
-npm ci
-npm run dev                  # Standalone dev (default 127.0.0.1:5174, needs pairing)
-npm run build                # Type check & build dist/ (npm run preview previews)
-npm test                     # Vitest unit tests (npm run typecheck for types only)
-MOGU_E2E_SHOTS=0 npm run e2e # All E2E specs (add -- e2e/smoke.spec.mjs to filter)
-bash scripts/e2e.sh --routes # Multi-backend spec only (MOGU_E2E_JOBS=1 for serial)
-```
-
-For static hosting, serve only `dist/`; no service URL is baked in at build time, so Web and `mogud` can run on separate ports or hosts (rebuild when upgrading `mogud`).
-
-- **Embedded assets:** `go install` uses the last committed `web/prebuilt/` snapshot, even with `@main`. For development, `make mogud` embeds the local `dist/`; verify it with `make web && go test -tags web ./web` from the repo root. `mogud` embeds only `.gz` files for hashed JS/CSS (streamed directly when gzip is accepted, else inflated once on demand); hashed assets cache for a year (`immutable`), `/` returns `no-cache`, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. Standalone `dist/` keeps originals.
-- **E2E & boundaries:** Run `make test` at the repo root or targeted specs; [e2e.sh](scripts/e2e.sh) and [e2e-schedule.sh](scripts/e2e-schedule.sh) run isolated sandboxes with fake backends only ([Web tests and E2E](../docs/testing.md#web-tests-and-e2e)). Keep feature directories independent and sanitize agent output; for protocol changes, follow [Architecture and boundaries](../CONTRIBUTING.md#architecture-and-boundaries) to run `go generate ./internal/proto` and update [RPC and event maps](src/protocol/types.ts).
+Vite writes to `web/android/app/src/main/assets/public/`, not `web/dist/`. Gradle bundles Capacitor without `cap sync`. Backup (`allowBackup="false"`), app debugging, and WebView debugging are disabled. The local debug key is for personal sideloading only; keep it for upgrades.
 
 #### Design tokens
 
-Use semantic utilities in [`src/styles/theme.css`](src/styles/theme.css) instead of hard-coded colors: `bg-bg` (page), `bg-panel`/`bg-surface`/`bg-elevated` (layers), `border-line`/`text-fg`/`text-muted` (borders & text), `text-accent`/`bg-accent` + `text-on-accent` (links & primary actions), `bg-user` (user bubbles), `bg-selected` + `text-selected-fg` (selected rows), `text-danger`/`text-warning`/`text-success` (status), `text-task-check` (completed task check), `bg-code` + `font-mono` (code). [`src/styles/palettes.ts`](src/styles/palettes.ts) supplies per-theme values: `data-theme` stores preference, `data-palette` sets active colors (including previews).
+Use [`theme.css`](src/styles/theme.css) utilities, not hard-coded colors or theme ID branches. [`palettes.ts`](src/styles/palettes.ts) supplies palettes. `data-theme` stores preference; `data-palette` sets active colors and controls, including System and previews.
 
-`theme.css` also uses `data-palette` to style controls, so System follows the resolved palette. Use semantic utilities such as `rounded-button`, `rounded-control`, `rounded-card`, `border-frame` and `bg-tile` rather than branching on theme IDs in components.
+| Use | Examples |
+| --- | --- |
+| Layers and text | `bg-bg`, `bg-panel`, `bg-surface`, `bg-elevated`, `border-line`, `text-fg`, `text-muted` |
+| Links, buttons, selection | `text-accent`, `bg-accent` + `text-on-accent`, `bg-selected` + `text-selected-fg` |
+| Messages, code, status | `bg-user`, `bg-code` + `font-mono`, `text-danger`, `text-warning`, `text-success`, `text-task-check` |
+| Controls | `rounded-button`, `rounded-control`, `rounded-card`, `border-frame`, `bg-tile` |
