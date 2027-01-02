@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { Item } from '@/protocol/types'
 import { changeOf, lineDiff, parseDiff, trimContext } from './diff'

@@ -1,5 +1,4 @@
 // @vitest-environment node
-// @vitest-environment node
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
