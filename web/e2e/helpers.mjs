@@ -554,6 +554,15 @@ export async function pickAppearance(page, choose) {
   if (await page.locator('aside[aria-hidden="false"]').count()) await page.keyboard.press('Escape')
 }
 
+// A visible sidebar can still be sliding into the phone viewport.
+export async function waitForOpenDrawer(page) {
+  await page.waitForFunction(() => {
+    const drawer = document.querySelector('aside[aria-hidden="false"]')
+    return drawer && drawer.getBoundingClientRect().left === 0 &&
+      !drawer.getAnimations().some(a => a.playState === 'running')
+  }, undefined, { timeout: 5000 })
+}
+
 export async function waitForPalette(page, id) {
   // Wait for the rendered colours, not unrelated motion like a spinner.
   await page.waitForFunction((id) => {

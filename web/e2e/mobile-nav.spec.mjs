@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { browserFixture, env, holdRow, pairDevice, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { browserFixture, env, holdRow, pairDevice, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline, waitForOpenDrawer } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -84,12 +84,12 @@ async function more(page) {
 async function openDrawer(page) {
   if (await page.getByTestId('show-sidebar').isVisible()) await page.getByTestId('show-sidebar').click()
   await page.getByTestId('new-session').waitFor()
-  await page.waitForTimeout(300)
+  await waitForOpenDrawer(page)
 }
 
 async function closeDrawer(page) {
   if (await page.getByTestId('hide-sidebar').isVisible()) await page.keyboard.press('Escape')
-  await page.waitForTimeout(300)
+  await page.getByTestId('sidebar').waitFor({ state: 'hidden', timeout: 2000 })
 }
 
 test('phone draft switches projects in a centered dialog without opening the drawer', async t => {

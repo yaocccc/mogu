@@ -115,7 +115,7 @@ test('completion, model panel, direct sending and stopping', async () => {
   await page.getByTestId('model-panel').getByRole('slider').press('End')
   await page.waitForFunction(() => document.querySelector('[data-testid="model-thinking"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
   await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor({ timeout: 5000 })
-  await page.waitForTimeout(250) // let the color transition finish
+  if (env.shots) await page.waitForTimeout(250) // let the color transition finish
   const panel = await shot(page, 'composer-model-panel')
   await page.locator('[data-model="fixture-second"]').click()
   await page.getByTestId('model-panel').waitFor({ state: 'hidden' })
